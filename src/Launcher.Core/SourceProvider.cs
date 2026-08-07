@@ -189,10 +189,6 @@ public sealed class SourceProvider(LauncherPaths paths, BuildStore builds)
             var template = ResolveTemplate(pin, preset, checkout);
             var platformKey = PlatformKeyForPreset(preset)!;
 
-            var editor = GodotEditor.Resolve(spec.GodotPath, checkout);
-            editor.RequireMatches(pin, GameCheckout.EngineLockPath(checkout));
-            log?.Report($"godot {editor.RawVersion} at {editor.Path}");
-
             var python = BuildTools.ResolvePython();
             var bash = BuildTools.ResolveBash();
 
@@ -220,6 +216,55 @@ public sealed class SourceProvider(LauncherPaths paths, BuildStore builds)
             log?.Report(vx is null
                 ? "content fetches use the tools/ scripts directly"
                 : $"content fetches go through {Relative(checkout, vx.ShimPath)}");
+
+            // Resolved HERE rather than before the fetch steps, so that a box with no editor has a way
+            // out instead of a refusal. `vx setup` reads the checkout's own tools/godot.lock.json,
+            // verifies the archive's sha256, and unpacks into that checkout's .godot-bin/ — which is
+            // exactly where GodotEditor.Resolve looks third, so the retry lands on the engine this ref
+            // pins and nothing else. It writes inside the clone, so it cannot disturb another checkout.
+            //
+            // This is not a second unpinned acquisition path, which is the thing the refusal existed to
+            // prevent: the version, channel and hash all come from the ref being built, and the launcher
+            // is calling the game's own installer rather than reimplementing one. Reimplementing it is
+            // what would reopen that hole.
+            //
+            // ONLY for EditorMissing. An editor that is present and disagrees with the pin raises
+            // EngineSkew, and that stays a refusal: installing a second engine behind an operator's back
+            // is how a box ends up with three, and the one they meant to use is not the one that ran.
+            GodotEditor editor;
+            try
+            {
+                editor = GodotEditor.Resolve(spec.GodotPath, checkout);
+            }
+            catch (SourceBuildException missing) when (missing.Code == SourceFailure.EditorMissing
+                                                       && vx is not null)
+            {
+                log?.Report($"no Godot {pin.Version} found — running ./vx setup to install the pinned editor");
+
+                // The `launcher` profile exists for exactly this call. It installs the engine and the
+                // content, never prompts (a sudo prompt on an unattended box is a hang rather than a
+                // question), and refuses system installs — setting up the clone it was pointed at
+                // without reshaping a host it was merely invoked on.
+                //
+                // It carried Godot=false until 2026-08-06, when it was "content only" because the
+                // launcher resolved its own engine and refused when it found none. That refusal is what
+                // this block replaces, so the profile gained the engine in the same change.
+                // --yes is REQUIRED, not belt-and-braces. The profile suppresses the interactive
+                // profile PICKER, but the plan still has a confirmation gate, and vx refuses a plan it
+                // cannot get confirmed: "no confirmation possible here (not a terminal). Re-run with
+                // --yes to proceed." Without this the call fails in exactly the situation it exists for.
+                // Found by running it on a real headless guest; no unit test reaches this path.
+                var setup = vx.Command("setup", "--profile", "launcher", "--yes");
+                await RunAsync(setup.Exe, setup.Args, checkout, log, ct,
+                    failureCode: SourceFailure.EditorMissing, environment: vxEnv);
+
+                // Deliberately not caught. If setup ran and there is still no editor, the honest report
+                // is the original "install this", not a second message about setup having lied.
+                editor = GodotEditor.Resolve(spec.GodotPath, checkout);
+            }
+
+            editor.RequireMatches(pin, GameCheckout.EngineLockPath(checkout));
+            log?.Report($"godot {editor.RawVersion} at {editor.Path}");
 
             // Godot writes its import cache on first open. Non-fatal on purpose: a headless import
             // reports missing-dependency warnings as a non-zero exit on a tree that exports fine, and
@@ -366,13 +411,22 @@ public sealed class SourceProvider(LauncherPaths paths, BuildStore builds)
     /// skips it. Callers with a deadline of their own have to be able to say so: the runner API answers
     /// inside a 30-second command envelope, and the default here is generous because a cold checkout
     /// builds vx's task runner before doctor says anything.</param>
-    public Preflight Inspect(SourceSpec spec, IProgress<string>? log = null,
-        TimeSpan? vxDoctorTimeout = null)
+    /// <summary>The prerequisites that belong to the BOX rather than to any one source: git, the .NET
+    /// SDK, python and bash. Every one is resolved the same way <see cref="Inspect"/> resolves it, and
+    /// each failure carries the same message naming what to install.
+    ///
+    /// <para>Split out so "can this machine build anything at all?" is answerable before a source
+    /// exists. It was previously reachable only through <see cref="Inspect"/>, which needs a configured
+    /// repo and ref, so the first thing a new operator wanted to know was the one thing they had to
+    /// finish the setup to find out.</para>
+    ///
+    /// <para>The Godot editor is deliberately NOT here. It is a property of a checkout, not of the box:
+    /// the version is pinned per-ref in the game repo's tools/godot.lock.json and installed into that
+    /// checkout's .godot-bin/ by its own `vx setup`. Two checkouts on one machine can legitimately want
+    /// different engines, so there is no box-level answer to give.</para></summary>
+    public static IReadOnlyList<ToolReport> InspectTools()
     {
-        var checkout = CheckoutFor(spec.Name);
-        var problems = new List<string>();
         var tools = new List<ToolReport>();
-
         foreach (var (name, resolve) in new (string, Func<string>)[]
                  {
                      ("git", () => BuildTools.RequireOnPath("git", SourceFailure.GitMissing,
@@ -390,9 +444,18 @@ public sealed class SourceProvider(LauncherPaths paths, BuildStore builds)
             catch (SourceBuildException ex)
             {
                 tools.Add(new ToolReport(name, false, null, ex.Message));
-                problems.Add(ex.Message);
             }
         }
+        return tools;
+    }
+
+    public Preflight Inspect(SourceSpec spec, IProgress<string>? log = null,
+        TimeSpan? vxDoctorTimeout = null)
+    {
+        var checkout = CheckoutFor(spec.Name);
+        // Mutable: the checkout-dependent checks below (the editor, notably) append to this list.
+        var tools = InspectTools().ToList();
+        var problems = tools.Where(t => !t.Ok).Select(t => t.Problem!).ToList();
 
         var preset = spec.Target ?? DefaultPreset();
         var checkedOut = Directory.Exists(Path.Combine(checkout, ".git"));
