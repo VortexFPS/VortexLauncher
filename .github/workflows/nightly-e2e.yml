@@ -165,6 +165,31 @@ jobs:
             exit 1
           fi
 
+      # `server exec` below drives an instance this process did not start, so it goes over rcon, and rcon
+      # needs a password. The runner does not invent one: rcon is a remote control surface, turning it on
+      # is the operator's call, and EnsureDefaultConfig ships the line commented out for that reason. So
+      # this does what the starter server.cfg tells an operator to do, which also keeps the assertion
+      # honest - it exercises the documented path rather than a CI-only shortcut.
+      #
+      # Appended rather than written over the file: `server create` already put hostname, sv_maxclients
+      # and the eventlog setting in there, and a config that lost them would change what is being tested.
+      # The value is not a secret worth protecting - the server is on loopback, on an ephemeral runner,
+      # for the length of one job - but it is generated rather than fixed so it is never a password that
+      # also means something on somebody's real box.
+      - name: Give the instance an rcon password
+        run: |
+          cfg="$DATA_ROOT/instances/$INSTANCE/VortexData/server.cfg"
+          test -f "$cfg" || { echo "::error::$cfg does not exist; did server create change its layout?"; exit 1; }
+
+          password="ci-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          printf '\nrcon_password "%s"\n' "$password" >> "$cfg"
+          echo "RCON_PASSWORD=$password" >> "$GITHUB_ENV"
+
+          # Asserted, not assumed: a silent redirect failure here would surface much later as the exec
+          # step failing no_stdin, which reads like the bug this job used to have rather than like a
+          # missing password.
+          grep -q '^rcon_password ' "$cfg" || { echo "::error::rcon_password did not reach $cfg"; exit 1; }
+
       - name: Start it and wait until it answers
         run: |
           "$VORTEX" server start "$INSTANCE" --json --data-root "$DATA_ROOT" | tee "$OUT/start.json"
@@ -293,35 +318,31 @@ jobs:
           ss -lunp "sport = :$PORT"
           echo "::endgroup::"
 
-          # Two defects were known when this workflow was written, and both were left asserted rather
-          # than worked around. Printed here so a red run is read against them instead of being
-          # rediscovered, and so that a NEW failure is recognisable as new. They are independent:
-          # fixing either one on its own does not turn this job green.
-          echo "::group::known causes as of the day this was written"
-          cat <<'KNOWN'
-          1. The pidfile is deleted while the process is still alive.
-             SupervisedInstance.Cleanup() (Instances/SupervisedInstance.cs) deletes instance.pid
-             unconditionally, and Dispose() calls it. ServerCommands disposes its supervisor when the
-             verb returns, so `server start` deletes the pidfile of the child it just spawned. The
-             child survives - reparented, stdin at EOF, still bound and answering - but the next
-             `vortex` invocation has nothing to TryAdopt() from, so `server list` says "stopped" with
-             no map and `server stop` reports ok while leaking a process that still holds the port.
-             It fires for an adopted instance too: on a box running `vortex runner run`, a single
-             `vortex server list` deletes the pidfile out from under the daemon. That contradicts
-             RunnerCommands.InstallService, whose unit file sets KillMode=process specifically so
-             "the next runner adopts them from their pidfiles".
-             Symptom here: the start step times out, and instance.pid prints as (absent) above while
-             the process and the socket are both listed.
+          # This job asserted two real defects from the day it was written until they were fixed, and it
+          # was red for every run in between. Both are closed now, so a failure here is a NEW one - do
+          # not go looking for these two first. Kept as a pointer to what this job is for and to the
+          # tests that hold the line, so a regression is recognised rather than re-diagnosed.
+          echo "::group::what this job protects"
+          cat <<'HISTORY'
+          Fixed, with regression cover in SupervisorIntegrationTests:
 
-          2. There is no command path to an instance this process did not start.
-             TryAdopt() sets _stdin = null with the comment "commands go over rcon", and SendAsync()
-             throws IOException when _stdin is null. Nothing routes to rcon: SendViaRconAsync has no
-             callers anywhere in the repo. So `server exec` on an adopted instance fails no_stdin
-             (exit 6), and the remediation the CLI prints - "set rcon_password in server.cfg" - cannot
-             help, because no code reads that password. Independent of (1): fixing the pidfile makes
-             adoption succeed, and exec still fails.
-             Symptom here: the exec step exits 6 before its poll loop runs.
-          KNOWN
+          1. The pidfile was deleted while the process was still alive.
+             Disposal used to remove instance.pid along with the runner's handles, and the CLI disposes
+             its supervisor when a verb returns - so `server start` forgot the child it had just
+             spawned. SupervisedInstance now splits ReleaseHandles() from RetirePidFile() and only
+             retires the file once the child is known to be gone.
+             Covered by: Disposing_the_runner_leaves_a_live_child_adoptable.
+
+          2. There was no command path to an instance this process did not start.
+             TryAdopt() leaves stdin null - it belonged to the dead parent - and SendAsync() used to
+             stop there, with SendViaRconAsync having no callers anywhere. SendAsync now falls back to
+             rcon, reading rcon_password from the instance's server.cfg.
+             Covered by: An_adopted_instance_takes_commands_over_rcon.
+
+          If the exec step fails with no_stdin, check that the "Give the instance an rcon password"
+          step above still runs before the server starts: an adopted instance with no password in
+          server.cfg has no channel at all, and that is by design rather than a bug.
+          HISTORY
           echo "::endgroup::"
           exit 0
 

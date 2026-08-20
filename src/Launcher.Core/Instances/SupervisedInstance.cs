@@ -256,7 +256,10 @@ public sealed class SupervisedInstance : IDisposable
             catch (InvalidOperationException) { }
         }
 
-        Cleanup();
+        // The child is gone by here — it either quit or was killed above — so the pidfile is stale and
+        // retiring it is what makes "stopped" true for the next process to look.
+        ReleaseHandles();
+        RetirePidFile();
         State = InstanceState.Stopped;
     }
 
@@ -283,14 +286,99 @@ public sealed class SupervisedInstance : IDisposable
         await StopAsync(ct: ct);
     }
 
-    /// <summary>Write a console command to the child's stdin.</summary>
+    /// <summary>Write a console command to the child's stdin, or send it over rcon when this runner did not
+    /// start the child.
+    ///
+    /// <para><see cref="TryAdopt"/> leaves stdin null on purpose — the pipe belonged to the process that
+    /// spawned the server, and that process is gone. Before this fell through to rcon, every command to an
+    /// adopted instance failed, which made `server exec` useless in exactly the situation the runner exists
+    /// to handle: an operator starting a server in one shell and driving it from another, or a restarted
+    /// `vortex runner run` re-attaching to servers that outlived it.</para>
+    ///
+    /// <para>The rcon path needs rcon_password in the instance's server.cfg; without it there is no channel
+    /// to an adopted server at all, and the error says so. Every failure here is an
+    /// <see cref="IOException"/> whatever went wrong underneath, because that is the contract callers were
+    /// already written against — <see cref="StopAsync"/> catches it to fall through to the kill, and the CLI
+    /// catches it to report a usable error rather than a stack trace.</para></summary>
     public async Task SendAsync(string command, CancellationToken ct = default)
     {
-        if (_stdin is null)
-            throw new IOException($"instance '{Name}' has no stdin; it is not running under this runner");
-        await _stdin.WriteLineAsync(command.AsMemory(), ct);
-        await _stdin.FlushAsync(ct);
-        Emit(LogStream.Runner, $"> {command}");
+        if (_stdin is not null)
+        {
+            await _stdin.WriteLineAsync(command.AsMemory(), ct);
+            await _stdin.FlushAsync(ct);
+            Emit(LogStream.Runner, $"> {command}");
+            return;
+        }
+
+        var password = RconPassword()
+            ?? throw new IOException(
+                $"instance '{Name}' was not started by this runner, so its stdin is gone, and its " +
+                "server.cfg sets no rcon_password — there is no channel left to send it a command");
+
+        string reply;
+        try
+        {
+            reply = await SendViaRconAsync(command, password, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not IOException)
+        {
+            // A refused command, a server that stopped answering, a wrong password: all of it reaches the
+            // caller as the IOException they already handle, with the cause kept for anyone reading logs.
+            throw new IOException($"rcon to instance '{Name}' failed: {ex.Message}", ex);
+        }
+
+        Emit(LogStream.Runner, $"> {command}   (rcon)");
+        foreach (var line in reply.Split('\n'))
+            if (line.Trim().Length > 0)
+                Emit(LogStream.Stdout, line.TrimEnd());
+    }
+
+    /// <summary>rcon_password from the instance's server.cfg, or null when it sets none.
+    ///
+    /// <para>Read per command rather than cached: server.cfg belongs to the operator, who can edit it
+    /// between two CLI invocations, and this runs once per console command rather than per frame.</para>
+    ///
+    /// <para>Accepts what the game's own config parser accepts — `rcon_password x` and `set rcon_password x`,
+    /// quoted or bare — and takes the LAST assignment, since that is the one the game ends up with. An empty
+    /// value counts as unset: `rcon_password ""` is the starter config's disabled state, and an operator who
+    /// blanks it means to close rcon rather than to open it with an empty password.</para></summary>
+    private string? RconPassword()
+    {
+        string? found = null;
+
+        foreach (var raw in _store.LoadConfig(Name).Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith("//", StringComparison.Ordinal))
+                continue;
+
+            if (line.StartsWith("set ", StringComparison.OrdinalIgnoreCase))
+                line = line[4..].TrimStart();
+            if (!line.StartsWith("rcon_password", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var rest = line["rcon_password".Length..];
+            // Guards against matching a longer cvar that merely starts the same way (rcon_password_hash
+            // and friends): the real one is followed by whitespace or by the opening quote of its value.
+            if (rest.Length == 0 || (rest[0] != ' ' && rest[0] != '\t' && rest[0] != '"'))
+                continue;
+            rest = rest.TrimStart();
+
+            string? value;
+            if (rest.StartsWith('"'))
+            {
+                var end = rest.IndexOf('"', 1);
+                value = end > 0 ? rest[1..end] : null;   // unterminated quote is not a usable password
+            }
+            else
+            {
+                value = rest.Split([' ', '\t'], 2)[0];
+            }
+
+            found = string.IsNullOrEmpty(value) ? null : value;
+        }
+
+        return found;
     }
 
     /// <summary>Fallback command path for an instance this runner did not start. Requires
@@ -455,6 +543,7 @@ public sealed class SupervisedInstance : IDisposable
             State = InstanceState.Flapping;
             Emit(LogStream.Runner,
                 $"{FlapThreshold} starts within {FlapWindow.TotalMinutes:F0} minutes; not restarting");
+            RetirePidFile();   // nothing is coming back; the pidfile would name a dead process
             return;
         }
 
@@ -470,6 +559,7 @@ public sealed class SupervisedInstance : IDisposable
         if (!shouldRestart)
         {
             State = InstanceState.Stopped;
+            RetirePidFile();   // died on its own and staying dead: same end state as a clean stop
             return;
         }
 
@@ -542,7 +632,10 @@ public sealed class SupervisedInstance : IDisposable
         catch (PlatformNotSupportedException) { return null; }
     }
 
-    private void Cleanup()
+    /// <summary>Drop this runner's handles on the child — the log pumps, the log file, the stdin pipe — and
+    /// nothing else. Says nothing about whether the child is still running, and deliberately leaves
+    /// instance.pid alone; see <see cref="RetirePidFile"/> for why that separation matters.</summary>
+    private void ReleaseHandles()
     {
         _lifetime?.Cancel();
         _lifetime?.Dispose();
@@ -551,15 +644,36 @@ public sealed class SupervisedInstance : IDisposable
 
         try { _logFile?.Dispose(); } catch (IOException) { }
         _logFile = null;
+    }
 
+    /// <summary>Delete instance.pid.
+    ///
+    /// <para>That file is the whole re-attach mechanism: it is the only handle a later `vortex` process has
+    /// on a server this one started (<see cref="TryAdopt"/>). So it may only be removed once the child is
+    /// known to be gone, which is why this is separate from <see cref="ReleaseHandles"/> rather than one
+    /// "cleanup" step.</para>
+    ///
+    /// <para>Both used to happen together, from <see cref="Dispose"/>. Because the CLI disposes its
+    /// supervisor when a verb returns, `server start` deleted the pidfile of the child it had just spawned:
+    /// the server stayed up, reparented and still holding its port, but every later command saw an instance
+    /// with no pidfile and called it "stopped" — so `server list` under-reported and `server stop` returned
+    /// success while leaking the process. On a box running `vortex runner run` it was worse: one
+    /// `vortex server list` deleted the pidfiles of the daemon's own instances, defeating the
+    /// KillMode=process in the unit file RunnerCommands.InstallService writes, whose entire purpose is to
+    /// let servers outlive the runner and be adopted back.</para></summary>
+    private void RetirePidFile()
+    {
         var pidPath = _store.PathsFor(Name).PidPath;
         try { if (File.Exists(pidPath)) File.Delete(pidPath); }
         catch (IOException) { }
     }
 
+    /// <summary>Release this runner's handles on the child. A child that is still running is left alone,
+    /// WITH its pidfile, so the next `vortex` process can adopt it — disposing a supervisor means this
+    /// process is done looking after the server, not that the server should be forgotten.</summary>
     public void Dispose()
     {
-        Cleanup();
+        ReleaseHandles();
         _process?.Dispose();
     }
 }

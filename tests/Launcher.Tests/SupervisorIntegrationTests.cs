@@ -29,6 +29,10 @@ public class SupervisorIntegrationTests : ScratchTest
     private const string BuildId = "0.0.0-fake";
     private const string BuildRootDir = "server";
     private const string MapName = "stormkeep";
+
+    /// <summary>A second map, for asserting that a command changed something. Different from
+    /// <see cref="MapName"/> so "the map is now this" cannot pass on a command that never arrived.</summary>
+    private const string OtherMapName = "ironworks";
     private const int MaxPlayers = 12;
 
     private readonly InstanceStore _store;
@@ -293,10 +297,84 @@ public class SupervisorIntegrationTests : ScratchTest
         Assert.NotNull(info);
         Assert.Equal(MapName, info!.Map);
 
-        // stdin belonged to the runner that died, and no amount of adopting brings it back. This is
-        // the whole reason the rcon fallback exists, and a supervisor that pretended otherwise would
-        // silently drop every command sent to an adopted server.
+        // stdin belonged to the runner that died, and no amount of adopting brings it back. The fallback
+        // is rcon, and EnsureDefaultConfig ships rcon_password commented out — so with the default config
+        // there is genuinely no channel to this server, and saying so is the only honest answer. See
+        // An_adopted_instance_takes_commands_over_rcon for the same call once a password exists.
         await Assert.ThrowsAsync<IOException>(() => instance.SendAsync("status"));
+    }
+
+    /// <summary>Regression, and the bug that made `vortex server start` useless by itself: the CLI disposes
+    /// its supervisor when a verb returns, and disposal used to delete instance.pid along with the runner's
+    /// own handles. The child survived — reparented, still bound to its port — but nothing on disk recorded
+    /// it, so the next `vortex` invocation had nothing to adopt. `server list` reported "stopped" and
+    /// `server stop` reported success while leaving a process holding the port.</summary>
+    [Fact]
+    public async Task Disposing_the_runner_leaves_a_live_child_adoptable()
+    {
+        using var harness = Supervise("outlives");
+
+        await harness.Instance.StartAsync();
+        await WaitForProbeAsync(harness.Instance, info => info.Map == MapName, "the server to start serving");
+
+        var pid = harness.Instance.Status().Pid;
+        Assert.NotNull(pid);
+
+        // Exactly what the CLI does at the end of every verb.
+        harness.Instance.Dispose();
+
+        Assert.True(File.Exists(harness.Paths.PidPath),
+            "instance.pid was deleted while the server it names is still running");
+        Assert.Equal(pid!.Value.ToString(), File.ReadAllText(harness.Paths.PidPath).Trim());
+
+        // And the handle still works, which is the claim that actually matters: a second `vortex`
+        // invocation re-attaches to the same process rather than reporting it stopped.
+        using var next = new InstanceSupervisor(_store, _builds);
+        next.LoadAndAdopt();
+        var adopted = next.Require("outlives");
+
+        Assert.Equal(InstanceState.Running, adopted.State);
+        Assert.Equal(pid, adopted.Status().Pid);
+    }
+
+    /// <summary>The other half of adoption. Finding the server is worth nothing if the runner cannot then
+    /// talk to it, and stdin belonged to the process that spawned it. rcon is the only channel left — and
+    /// until this worked, `server exec` on an adopted instance failed whatever the operator put in
+    /// server.cfg, because no code anywhere read rcon_password.</summary>
+    [Fact]
+    public async Task An_adopted_instance_takes_commands_over_rcon()
+    {
+        const string password = "swordfish-9271";
+
+        var spec = NewSpec("rconned");
+        _store.Save(spec);
+        var paths = _store.PathsFor(spec.Name);
+        paths.EnsureCreated();
+        Directory.CreateDirectory(paths.DataDir);
+
+        // One file, read by both halves: the fixture executes server.cfg at boot exactly as the game does,
+        // and the runner parses the same line to learn the password. A test that handed the password to the
+        // two sides separately would still pass if they disagreed about the file's syntax.
+        File.WriteAllText(paths.ConfigPath, $"""
+            hostname "rcon test"
+            rcon_password "{password}"
+            """);
+
+        using var orphan = StartOrphan(spec.Port, paths.DataDir);
+        await WaitForProbeAsync(spec.Port, info => info.Map == MapName, "the orphan to start serving");
+        File.WriteAllText(paths.PidPath, orphan.Id.ToString());
+
+        using var supervisor = new InstanceSupervisor(_store, _builds);
+        supervisor.LoadAndAdopt();
+        var instance = supervisor.Require(spec.Name);
+        Assert.Equal(InstanceState.Running, instance.State);
+
+        // There is no stdin on this instance, so a map change that lands can only have gone over the wire.
+        await instance.SendAsync($"map {OtherMapName}");
+
+        var info = await WaitForProbeAsync(instance, i => i.Map == OtherMapName,
+            "the rcon'd map change to reach the server");
+        Assert.Equal(OtherMapName, info.Map);
     }
 
     /// <summary>The other half: a pidfile outlives an unclean shutdown, and adopting whatever now
@@ -550,9 +628,13 @@ public class SupervisorIntegrationTests : ScratchTest
             }
         }
 
-        /// <summary>The pid currently named by the instance's pidfile, if any. Read after the instance
-        /// was disposed — which deletes it — so anything found here was written by a start that
-        /// outran the teardown.</summary>
+        /// <summary>The pid currently named by the instance's pidfile, if any.
+        ///
+        /// Read after the instance was disposed. Disposal deliberately LEAVES this file — a live child has
+        /// to stay adoptable by the next runner — so it normally names the last process started, and the
+        /// sweep below kills it. That also covers the case this was originally written for: a restart whose
+        /// backoff had already elapsed writes the pidfile before it announces the pid, so a pass over
+        /// StartedPids alone can miss a live game server.</summary>
         private int? PidFilePid()
         {
             try

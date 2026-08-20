@@ -296,9 +296,12 @@ public static class ServerCommands
             }
             catch (IOException ex)
             {
-                return ctx.Output.Fail("no_stdin",
-                    ex.Message + "; set rcon_password in server.cfg to drive an adopted instance",
-                    ExitCodes.Conflict);
+                // The message is the exception's alone now. SendAsync knows which of the two failures this
+                // is — no channel at all, or an rcon attempt that did not land — and appending the "set
+                // rcon_password" advice to both was actively misleading once the rcon path started working:
+                // it told operators to set a password they had already set. The "no_stdin" code stays as-is
+                // because it is part of the --json contract that scripts match on.
+                return ctx.Output.Fail("no_stdin", ex.Message, ExitCodes.Conflict);
             }
 
             return ctx.Output.Ok(new { sent = parse.GetValue(commandText) }, "sent");
