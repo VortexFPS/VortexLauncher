@@ -60,6 +60,9 @@ public static class LauncherConfig
     /// never the default path). Also the only path that sees prereleases.</summary>
     public const string ReleasesApiUrl = $"https://api.github.com/repos/{Repo}/releases?per_page=10";
 
+    public const string PreviewReleasesApiUrl =
+        "https://api.github.com/repos/VortexFPS/VortexData/releases?per_page=30";
+
     public static string UserAgent =>
         $"VortexLauncher/{typeof(LauncherConfig).Assembly.GetName().Version?.ToString(3) ?? "dev"}";
 }

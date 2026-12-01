@@ -5,6 +5,25 @@ namespace Launcher.Tests;
 
 public class ManifestTests
 {
+    [Fact]
+    public void Preview_uses_the_latest_published_run_and_attempt()
+    {
+        const string releases = """
+        [
+          {"tag_name":"v0.0.0-preview.100.1","draft":true,"prerelease":true,"assets":[]},
+          {"tag_name":"v0.0.0-preview.20.1","draft":false,"prerelease":false,"assets":[]},
+          {"tag_name":"v0.0.0-preview.9.99","draft":false,"prerelease":true,"assets":[]},
+          {"tag_name":"v0.0.0-preview.10.2","draft":false,"prerelease":true,"assets":[]},
+          {"tag_name":"v0.0.0-preview.10.1","draft":false,"prerelease":true,"assets":[]},
+          {"tag_name":"v1.0.0-beta.1","draft":false,"prerelease":true,"assets":[]}
+        ]
+        """;
+
+        Assert.Equal("v0.0.0-preview.10.2", GitHubApiFeed.PickLatestPreview(releases)?.TagName);
+        Assert.Equal(ReleaseChannels.Preview, ReleaseChannels.Normalize("Preview"));
+        Assert.Equal(ReleaseChannels.Beta, new LauncherSettings().Channel);
+    }
+
     // Byte-shape of tools/make-manifest.py output (generated from the real script) — this test
     // pins the python-emitter ↔ C#-consumer contract.
     private const string LatestJson = """

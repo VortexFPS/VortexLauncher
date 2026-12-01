@@ -84,19 +84,22 @@ public sealed class ManifestFeed(HttpClient http, ManifestSignaturePolicy? polic
 /// document for anyone to have signed, so this feed can never be signature-checked. That is fine
 /// while the policy is verify-if-present and fatal once it is required; see
 /// <see cref="ReleaseSigning.EnsureUnsignedFeedAllowed"/>.</summary>
-public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePolicy? policy = null)
+public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePolicy? policy = null, bool previews = false)
     : IReleaseFeed
 {
     private readonly ManifestSignaturePolicy _policy = policy ?? ReleaseSigning.ResolvePolicy();
 
-    public string Name => "GitHub Releases API (fallback)";
+    public string Name => previews ? "GitHub development previews" : "GitHub Releases API (fallback)";
+
+    public const string PreviewVersionPrefix = "0.0.0-preview.";
 
     public async Task<ReleaseManifest?> FetchLatestAsync(CancellationToken ct)
     {
         ReleaseSigning.EnsureUnsignedFeedAllowed(_policy, Name);
 
-        var json = await http.GetStringAsync(LauncherConfig.ReleasesApiUrl, ct);
-        var release = PickLatest(json);
+        var url = previews ? LauncherConfig.PreviewReleasesApiUrl : LauncherConfig.ReleasesApiUrl;
+        var json = await http.GetStringAsync(url, ct);
+        var release = previews ? PickLatestPreview(json) : PickLatest(json);
         if (release is null)
             return null;
 
@@ -116,6 +119,21 @@ public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePoli
     public static ApiRelease? PickLatest(string releasesJson) =>
         JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions)?
             .FirstOrDefault(r => !r.Draft);
+
+    /// <summary>Sort by workflow run and attempt, since an older commit can finish exporting later.</summary>
+    public static ApiRelease? PickLatestPreview(string releasesJson)
+    {
+        const string tagPrefix = "v" + PreviewVersionPrefix;
+        return JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions)?
+            .Where(release => !release.Draft && release.Prerelease
+                && release.TagName.StartsWith(tagPrefix, StringComparison.Ordinal))
+            .Select(release => (Release: release, Run: Version.TryParse(release.TagName.AsSpan(tagPrefix.Length), out var run)
+                && run.Build < 0 ? run : null))
+            .Where(entry => entry.Run is not null)
+            .OrderByDescending(entry => entry.Run)
+            .Select(entry => entry.Release)
+            .FirstOrDefault();
+    }
 
     /// <summary>Build a manifest from bare release assets. Checksum precedence: SHA256SUMS entry,
     /// then the GitHub asset digest. A file with NO checksum from either source is dropped —

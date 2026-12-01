@@ -125,7 +125,9 @@ public partial class SettingsViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(StableChannel))]
-    private bool _betaChannel;
+    [NotifyPropertyChangedFor(nameof(BetaChannel))]
+    [NotifyPropertyChangedFor(nameof(PreviewChannel))]
+    private string _selectedChannel = ReleaseChannels.Stable;
 
     // ── game updates ───────────────────────────────────────────────────────────────────────────
     [ObservableProperty] private bool _gameNotifyOnly;
@@ -189,15 +191,22 @@ public partial class SettingsViewModel : ObservableObject
         _moveConfirmed = false;
     }
 
-    /// <summary>The other half of the channel radio pair.</summary>
     public bool StableChannel
     {
-        get => !BetaChannel;
-        set
-        {
-            if (value)
-                BetaChannel = false;
-        }
+        get => SelectedChannel == ReleaseChannels.Stable;
+        set { if (value) SelectedChannel = ReleaseChannels.Stable; }
+    }
+
+    public bool BetaChannel
+    {
+        get => SelectedChannel == ReleaseChannels.Beta;
+        set { if (value) SelectedChannel = ReleaseChannels.Beta; }
+    }
+
+    public bool PreviewChannel
+    {
+        get => SelectedChannel == ReleaseChannels.Preview;
+        set { if (value) SelectedChannel = ReleaseChannels.Preview; }
     }
 
     public string DefaultRootText => LauncherSettingsStore.DefaultRoot;
@@ -397,7 +406,7 @@ public partial class SettingsViewModel : ObservableObject
 
         var settings = _saved with
         {
-            Channel = BetaChannel ? ReleaseChannels.Beta : ReleaseChannels.Stable,
+            Channel = SelectedChannel,
             InstallRoot = chosen,
             GameUpdates = GameNotifyOnly ? GameUpdateModes.Notify
                 : GameFullyAutomatic ? GameUpdateModes.Install
@@ -454,7 +463,7 @@ public partial class SettingsViewModel : ObservableObject
 
     private void LoadFromSaved()
     {
-        BetaChannel = _saved.IsBeta;
+        SelectedChannel = ReleaseChannels.Normalize(_saved.Channel);
         InstallRootText = _saved.InstallRoot ?? LauncherSettingsStore.DefaultRoot;
 
         var game = GameUpdateModes.Normalize(_saved.GameUpdates);

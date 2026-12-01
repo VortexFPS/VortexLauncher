@@ -172,7 +172,12 @@ public partial class MainWindowViewModel : ObservableObject
         _game = new GameLauncher(_installs);
         _feed = ChannelFeeds.FeedFor(_http, settings.Channel);
         _notifier = Notifiers.For(settings);
-        ChannelText = settings.IsBeta ? "beta — pre-releases included" : "stable";
+        ChannelText = ReleaseChannels.Normalize(settings.Channel) switch
+        {
+            ReleaseChannels.Preview => "development preview",
+            ReleaseChannels.Beta => "beta — pre-releases included",
+            _ => "stable",
+        };
 
         // The checkouts, the build store and current.json all hang off the root, so a sheet still
         // pointed at the old one would build into one place and pin in another.

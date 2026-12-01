@@ -24,11 +24,11 @@ public static class PlayerCommands
     /// through here rather than each catching it, because the one that forgets is the one that
     /// reports a tampered manifest as an unhandled exception.</summary>
     private static async Task<(ReleaseManifest? Manifest, string Detail, string? SignatureError)>
-        FetchLatestAsync(HttpClient http, CancellationToken ct)
+        FetchLatestAsync(HttpClient http, string? channel, CancellationToken ct)
     {
         try
         {
-            var (manifest, detail) = await LauncherHttp.DefaultFeed(http).FetchLatestAsync(ct);
+            var (manifest, detail) = await ChannelFeeds.FeedFor(http, channel).FetchLatestAsync(ct);
             return (manifest, detail, null);
         }
         catch (ManifestSignatureException ex)
@@ -41,7 +41,7 @@ public static class PlayerCommands
     {
         var channel = new Option<string>("--channel")
         {
-            Description = "stable or beta. beta is the only channel that sees prereleases",
+            Description = "stable, beta, or preview",
             DefaultValueFactory = _ => "stable",
         };
         // --fat is the old name, kept as an alias rather than dropped: it is in whatever install
@@ -63,14 +63,15 @@ public static class PlayerCommands
             using var http = LauncherHttp.Create();
             var installs = new InstallService(paths, new DownloadService(http));
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct);
+            var selectedChannel = ReleaseChannels.Normalize(parse.GetValue(channel));
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, selectedChannel, ct);
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
                 return output.Fail("feed_unavailable",
                     $"no release found ({detail})", ExitCodes.Unavailable);
 
-            if (parse.GetValue(channel) == "stable" && manifest.Prerelease)
+            if (selectedChannel == ReleaseChannels.Stable && manifest.Prerelease)
                 return output.Fail("no_stable_release",
                     $"newest release {manifest.Tag} is a prerelease; use --channel beta",
                     ExitCodes.NotFound);
@@ -110,7 +111,9 @@ public static class PlayerCommands
             var installs = new InstallService(paths, new DownloadService(http));
             var installed = installs.LoadCurrent();
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct);
+            var selectedChannel = installed?.Version.StartsWith(GitHubApiFeed.PreviewVersionPrefix, StringComparison.Ordinal) == true
+                ? ReleaseChannels.Preview : ReleaseChannels.Stable;
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, selectedChannel, ct);
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
