@@ -77,7 +77,7 @@ public sealed class ManifestFeed(HttpClient http, ManifestSignaturePolicy? polic
 }
 
 /// <summary>The fallback (and the only path that sees prereleases): list releases via the GitHub
-/// API and synthesize a manifest from the newest non-draft release's assets, taking checksums
+/// API and synthesize a manifest from the newest playable release's assets, taking checksums
 /// from its SHA256SUMS file, else from GitHub's own per-asset sha256 digest.
 ///
 /// This manifest is assembled here, on the client, out of an API listing — there is no published
@@ -99,40 +99,47 @@ public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePoli
 
         var url = previews ? LauncherConfig.PreviewReleasesApiUrl : LauncherConfig.ReleasesApiUrl;
         var json = await http.GetStringAsync(url, ct);
-        var release = previews ? PickLatestPreview(json) : PickLatest(json);
-        if (release is null)
-            return null;
-
-        // The SHA256SUMS file is small — fetch it for checksums when present.
-        var sums = new Dictionary<string, string>();
-        var sumsAsset = release.Assets.FirstOrDefault(a =>
-            a.Name.StartsWith("SHA256SUMS-", StringComparison.Ordinal));
-        if (sumsAsset is not null)
+        var releases = previews ? PreviewReleases(json) : GameReleases(json);
+        foreach (var release in releases)
         {
-            try { sums = ChecksumFile.Parse(await http.GetStringAsync(sumsAsset.BrowserDownloadUrl, ct)); }
-            catch (HttpRequestException) { /* digests below still cover us */ }
+            var sums = new Dictionary<string, string>();
+            var sumsAsset = release.Assets.FirstOrDefault(a =>
+                a.Name.StartsWith("SHA256SUMS-", StringComparison.Ordinal));
+            if (sumsAsset is not null)
+            {
+                try { sums = ChecksumFile.Parse(await http.GetStringAsync(sumsAsset.BrowserDownloadUrl, ct)); }
+                catch (HttpRequestException) { /* digests below still cover us */ }
+            }
+
+            var manifest = Synthesize(release, sums);
+            if (manifest.Platforms.Values.Any(p => p.Bundle is not null
+                || (p.Core is not null && manifest.Assets is not null)))
+                return manifest;
         }
-        return Synthesize(release, sums);
+        return null;
     }
 
-    /// <summary>Newest non-draft release from a /releases listing (prereleases included).</summary>
-    public static ApiRelease? PickLatest(string releasesJson) =>
-        JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions)?
-            .FirstOrDefault(r => !r.Draft);
+    /// <summary>Newest published release carrying a game archive (prereleases included).</summary>
+    public static ApiRelease? PickLatest(string releasesJson) => GameReleases(releasesJson).FirstOrDefault();
 
-    /// <summary>Sort by workflow run and attempt, since an older commit can finish exporting later.</summary>
-    public static ApiRelease? PickLatestPreview(string releasesJson)
+    private static IEnumerable<ApiRelease> GameReleases(string releasesJson) =>
+        (JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions) ?? [])
+            .Where(release => !release.Draft && release.Assets.Any(asset =>
+                PlatformKey.TryParseZipName(asset.Name, release.TagName.TrimStart('v'), out _, out _, out _)));
+
+    public static ApiRelease? PickLatestPreview(string releasesJson) => PreviewReleases(releasesJson).FirstOrDefault();
+
+    // Sort by workflow run and attempt, since an older commit can finish exporting later.
+    private static IEnumerable<ApiRelease> PreviewReleases(string releasesJson)
     {
         const string tagPrefix = "v" + PreviewVersionPrefix;
-        return JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions)?
-            .Where(release => !release.Draft && release.Prerelease
-                && release.TagName.StartsWith(tagPrefix, StringComparison.Ordinal))
+        return GameReleases(releasesJson)
+            .Where(release => release.Prerelease && release.TagName.StartsWith(tagPrefix, StringComparison.Ordinal))
             .Select(release => (Release: release, Run: Version.TryParse(release.TagName.AsSpan(tagPrefix.Length), out var run)
                 && run.Build < 0 ? run : null))
             .Where(entry => entry.Run is not null)
             .OrderByDescending(entry => entry.Run)
-            .Select(entry => entry.Release)
-            .FirstOrDefault();
+            .Select(entry => entry.Release);
     }
 
     /// <summary>Build a manifest from bare release assets. Checksum precedence: SHA256SUMS entry,
