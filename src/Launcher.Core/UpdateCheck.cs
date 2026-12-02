@@ -50,7 +50,7 @@ public static class UpdateAvailability
         if (manifest is null)
             return new UpdateVerdict(UpdateStatus.FeedUnavailable, null, detail);
 
-        if (manifest.Prerelease && !ReleaseChannels.IsBeta(channel))
+        if (manifest.Prerelease && ReleaseChannels.Normalize(channel) == ReleaseChannels.Stable)
             return new UpdateVerdict(UpdateStatus.PrereleaseNeedsBetaChannel, manifest, detail);
 
         var plat = manifest.PlatformFor(platformKey);

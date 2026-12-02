@@ -5,6 +5,25 @@ namespace Launcher.Tests;
 
 public class ManifestTests
 {
+    [Fact]
+    public void Preview_uses_the_latest_published_run_and_attempt()
+    {
+        const string releases = """
+        [
+          {"tag_name":"v0.0.0-preview.100.1","draft":true,"prerelease":true,"assets":[{"name":"VortexArena-0.0.0-preview.100.1-windows-x86_64.zip"}]},
+          {"tag_name":"v0.0.0-preview.20.1","draft":false,"prerelease":false,"assets":[{"name":"VortexArena-0.0.0-preview.20.1-windows-x86_64.zip"}]},
+          {"tag_name":"v0.0.0-preview.9.99","draft":false,"prerelease":true,"assets":[{"name":"VortexArena-0.0.0-preview.9.99-windows-x86_64.zip"}]},
+          {"tag_name":"v0.0.0-preview.10.2","draft":false,"prerelease":true,"assets":[{"name":"VortexArena-0.0.0-preview.10.2-windows-x86_64.zip"}]},
+          {"tag_name":"v0.0.0-preview.10.1","draft":false,"prerelease":true,"assets":[{"name":"VortexArena-0.0.0-preview.10.1-windows-x86_64.zip"}]},
+          {"tag_name":"v1.0.0-beta.1","draft":false,"prerelease":true,"assets":[]}
+        ]
+        """;
+
+        Assert.Equal("v0.0.0-preview.10.2", GitHubApiFeed.PickLatestPreview(releases)?.TagName);
+        Assert.Equal(ReleaseChannels.Preview, ReleaseChannels.Normalize("Preview"));
+        Assert.Equal(ReleaseChannels.Beta, new LauncherSettings().Channel);
+    }
+
     // Byte-shape of tools/make-manifest.py output (generated from the real script) — this test
     // pins the python-emitter ↔ C#-consumer contract.
     private const string LatestJson = """
@@ -105,11 +124,13 @@ public class ManifestTests
 
 public class GitHubApiFeedTests
 {
-    // Trimmed /repos/…/releases listing: a draft first (must be skipped), then a prerelease
-    // whose assets carry GitHub's per-asset sha256 digest.
+    // A draft and an engine-only release precede a prerelease with playable assets.
     private const string ReleasesJson = """
     [
-      { "tag_name": "v9.9.9", "draft": true, "prerelease": false, "html_url": "x", "body": "draft", "assets": [] },
+      { "tag_name": "v9.9.9", "draft": true, "prerelease": false, "html_url": "x", "body": "draft",
+        "assets": [{ "name": "VortexArena-9.9.9-windows-x86_64.zip" }] },
+      { "tag_name": "engine-4.6.3-stable-vortex2", "draft": false, "prerelease": true,
+        "assets": [{ "name": "godot.windows.template_release.x86_64.mono.exe" }, { "name": "SHA256SUMS-engine.txt" }] },
       {
         "tag_name": "v0.1.0-alpha", "draft": false, "prerelease": true,
         "html_url": "https://github.com/bryankruman/XonoticGodot/releases/tag/v0.1.0-alpha",
@@ -129,12 +150,42 @@ public class GitHubApiFeedTests
     """;
 
     [Fact]
-    public void Picks_the_newest_non_draft_release()
+    public void Picks_the_newest_published_release_with_a_game_archive()
     {
         var rel = GitHubApiFeed.PickLatest(ReleasesJson);
         Assert.NotNull(rel);
         Assert.Equal("v0.1.0-alpha", rel!.TagName);
         Assert.True(rel.Prerelease);
+    }
+
+    [Fact]
+    public async Task Fetch_skips_a_game_archive_without_a_checksum()
+    {
+        var newer = """
+        [{ "tag_name": "v0.2.0", "draft": false, "prerelease": false,
+           "assets": [{ "name": "VortexArena-0.2.0-windows-x86_64.zip" }] },
+        """;
+        using var http = new HttpClient(new ReleaseListingHandler(newer + ReleasesJson.TrimStart()[1..]));
+        var manifest = await new GitHubApiFeed(http, Launcher.Core.Signing.ManifestSignaturePolicy.Off)
+            .FetchLatestAsync(CancellationToken.None);
+        Assert.Equal("0.1.0-alpha", manifest?.Version);
+    }
+
+    private sealed class ReleaseListingHandler(string listing) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = request.RequestUri!.AbsoluteUri switch
+            {
+                LauncherConfig.ReleasesApiUrl => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(listing),
+                },
+                "https://example/sums.txt" => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound),
+                _ => throw new InvalidOperationException($"Unexpected feed request {request.RequestUri}"),
+            };
+            return Task.FromResult(response);
+        }
     }
 
     [Fact]

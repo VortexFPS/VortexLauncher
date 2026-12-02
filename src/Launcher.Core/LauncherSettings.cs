@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Launcher.Core;
 
-/// <summary>The two release channels a player can pick between. Same names the CLI's
+/// <summary>The game release channels a player can pick between. Same names the CLI's
 /// <c>--channel</c> option takes, because they end up describing the same thing.</summary>
 public static class ReleaseChannels
 {
@@ -15,14 +15,21 @@ public static class ReleaseChannels
     /// not just a filter.</summary>
     public const string Beta = "beta";
 
+    /// <summary>Opt-in builds from the passing main-branch release workflow.</summary>
+    public const string Preview = "preview";
+
     /// <summary>Anything unrecognised reads as stable, which is deliberately NOT the same as the
     /// shipped default (<see cref="LauncherSettings.Channel"/>, currently beta). The two answer
     /// different questions: a file with no channel at all gets the product decision, while a file
     /// carrying a value this launcher does not recognise — hand-edited, or written by a newer
     /// version — gets the reading that cannot hurt. A typo must never be the thing that opts a
     /// player into prerelease builds.</summary>
-    public static string Normalize(string? channel) =>
-        string.Equals(channel, Beta, StringComparison.OrdinalIgnoreCase) ? Beta : Stable;
+    public static string Normalize(string? channel) => channel?.ToLowerInvariant() switch
+    {
+        Beta => Beta,
+        Preview => Preview,
+        _ => Stable,
+    };
 
     public static bool IsBeta(string? channel) => Normalize(channel) == Beta;
 }
@@ -183,9 +190,12 @@ public static class ChannelFeeds
     /// and the caller can say so — a launcher that reported "no releases found" while a prerelease sat
     /// on the repo would be telling the player something untrue.</summary>
     public static CompositeFeed FeedFor(HttpClient http, string? channel) =>
-        ReleaseChannels.IsBeta(channel)
-            ? new CompositeFeed(new GitHubApiFeed(http), new ManifestFeed(http))
-            : LauncherHttp.DefaultFeed(http);
+        ReleaseChannels.Normalize(channel) switch
+        {
+            ReleaseChannels.Preview => new CompositeFeed(new GitHubApiFeed(http, previews: true)),
+            ReleaseChannels.Beta => new CompositeFeed(new GitHubApiFeed(http), new ManifestFeed(http)),
+            _ => LauncherHttp.DefaultFeed(http),
+        };
 }
 
 /// <summary>Moving the game data when the player points the install root somewhere else.
