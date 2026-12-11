@@ -492,6 +492,13 @@ packaged app's `--smoke` (which is also the proof .NET can JIT under the hardene
 signs with); the Linux job smokes the AppImage the same way. The AppImage carries vpk's static
 type2 runtime, so it needs `fusermount`/`fusermount3` and not libfuse2.
 
+**First run.** The AppImage puts itself in the applications menu
+(`~/.local/share/applications/vortex-arena.desktop`, `src/Launcher.Desktop/DesktopEntry.cs`): once,
+pointed at `$APPIMAGE`, retargeted if the file moves, and never recreated if the player deletes it
+(a marker in the data root records that it was written). On macOS, a launcher running under App
+Translocation, i.e. the portable `.app` opened from Downloads without being moved, says so on screen
+and pauses self-update, which could only fail from there (`InstallLocation.cs`).
+
 The Linux and macOS **tarballs** are still attached only because the website's download button
 links them. Nothing installed reads them; remove them from `release.yml` once the site links the
 Velopack assets. Those names do not change between versions (`VortexLauncher-win-Setup.exe`,

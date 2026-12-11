@@ -40,6 +40,7 @@ internal static class SmokeMode
         var platformKey = PlatformKey.Current;
         Console.WriteLine($"platform key : {platformKey}");
         Console.WriteLine($"data root    : {paths.Root}");
+        Console.WriteLine($"self-update  : {InstallLocation.Current ?? "can update from here"}");
 
         var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd(LauncherConfig.UserAgent);
