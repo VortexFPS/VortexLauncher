@@ -143,7 +143,7 @@ public static class Autostart
             Type=Application
             Name=Vortex Arena Launcher
             Comment=Checks for Vortex Arena updates in the background
-            Exec="{exe}" {TrayFlag}
+            Exec={DesktopEntry.QuoteExecArg(exe)} {TrayFlag}
             Terminal=false
             X-GNOME-Autostart-enabled=true
 

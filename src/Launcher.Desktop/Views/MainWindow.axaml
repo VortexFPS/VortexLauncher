@@ -32,18 +32,29 @@
         </StackPanel>
       </Grid>
 
-      <!-- The update banner. Separate from the status line below because that line is rewritten by
-           every download tick, and a "there is a new version" notice has to outlive that. -->
-      <Border Grid.Row="1" IsVisible="{Binding BannerVisible}" Margin="0,0,0,14"
-              Background="#1d2f45" BorderBrush="#2a72b5" BorderThickness="1" CornerRadius="8"
-              Padding="14,10">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Text="{Binding BannerText}" Foreground="#cfe4f7"
-                     TextWrapping="Wrap" VerticalAlignment="Center"/>
-          <Button Grid.Column="1" Content="Dismiss" Command="{Binding DismissBannerCommand}"
-                  Padding="12,4" Background="Transparent" Foreground="#8fb6dd"/>
-        </Grid>
-      </Border>
+      <StackPanel Grid.Row="1">
+        <!-- Where the launcher is running from stops it updating itself (macOS App Translocation).
+             No Dismiss: the fix is one drag in Finder, and until then this is the only sign the
+             launcher is going stale. -->
+        <Border IsVisible="{Binding LocationWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                Margin="0,0,0,14" Background="#3a2e14" BorderBrush="#b5862a" BorderThickness="1"
+                CornerRadius="8" Padding="14,10">
+          <TextBlock Text="{Binding LocationWarning}" Foreground="#f7e6c4" TextWrapping="Wrap"/>
+        </Border>
+
+        <!-- The update banner. Separate from the status line below because that line is rewritten by
+             every download tick, and a "there is a new version" notice has to outlive that. -->
+        <Border IsVisible="{Binding BannerVisible}" Margin="0,0,0,14"
+                Background="#1d2f45" BorderBrush="#2a72b5" BorderThickness="1" CornerRadius="8"
+                Padding="14,10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{Binding BannerText}" Foreground="#cfe4f7"
+                       TextWrapping="Wrap" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" Content="Dismiss" Command="{Binding DismissBannerCommand}"
+                    Padding="12,4" Background="Transparent" Foreground="#8fb6dd"/>
+          </Grid>
+        </Border>
+      </StackPanel>
 
       <!-- body: install state | release notes -->
       <Grid Grid.Row="2" ColumnDefinitions="260,16,*">
