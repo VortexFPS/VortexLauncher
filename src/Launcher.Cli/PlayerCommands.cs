@@ -24,16 +24,46 @@ public static class PlayerCommands
     /// through here rather than each catching it, because the one that forgets is the one that
     /// reports a tampered manifest as an unhandled exception.</summary>
     private static async Task<(ReleaseManifest? Manifest, string Detail, string? SignatureError)>
-        FetchLatestAsync(HttpClient http, CancellationToken ct)
+        FetchLatestAsync(HttpClient http, CancellationToken ct, string? channel = null)
     {
         try
         {
-            var (manifest, detail) = await LauncherHttp.DefaultFeed(http).FetchLatestAsync(ct);
+            // With a channel, the same feed order the desktop launcher uses for it (beta asks the API
+            // first, since the manifest redirect cannot see a prerelease); without one, the default.
+            var feed = channel is null ? LauncherHttp.DefaultFeed(http) : ChannelFeeds.FeedFor(http, channel);
+            var (manifest, detail) = await feed.FetchLatestAsync(ct);
             return (manifest, detail, null);
         }
         catch (ManifestSignatureException ex)
         {
             return (null, "", ex.Message);
+        }
+    }
+
+    /// <summary>The install failures a player or a script can act on, as an exit code and a message
+    /// rather than a stack trace. Anything else still propagates: it is a bug, and the trace is the
+    /// useful part. Which is which is decided by <see cref="InstallFailure.Classify"/>, in Core where
+    /// the tests can reach it.
+    ///
+    /// Only spent download retries exit Unavailable: that code means "transient, try later", and a
+    /// 404, a locked final move or a bad archive is none of those.</summary>
+    private static async Task<(InstalledState? State, int Failure)> TryInstallAsync(
+        Output output, Func<Task<InstalledState>> install)
+    {
+        try
+        {
+            return (await install(), ExitCodes.Ok);
+        }
+        catch (Exception ex) when (InstallFailure.Classify(ex) is { } kind)
+        {
+            return (null, kind switch
+            {
+                InstallFailureKind.DiskFull => output.Fail("disk_full", ex.Message, ExitCodes.Error),
+                InstallFailureKind.InProgress => output.Fail("install_in_progress", ex.Message, ExitCodes.Conflict),
+                InstallFailureKind.DownloadFailed => output.Fail("download_failed", ex.Message, ExitCodes.Unavailable),
+                InstallFailureKind.PackageUnavailable => output.Fail("package_unavailable", ex.Message, ExitCodes.Error),
+                _ => output.Fail("install_failed", ex.Message, ExitCodes.Error),
+            });
         }
     }
 
@@ -63,7 +93,7 @@ public static class PlayerCommands
             using var http = LauncherHttp.Create();
             var installs = new InstallService(paths, new DownloadService(http));
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct);
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, parse.GetValue(channel));
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
@@ -81,8 +111,10 @@ public static class PlayerCommands
             var progress = new Progress<(string Phase, double Fraction)>(p =>
                 output.Progress($"{p.Phase} {p.Fraction:P0}"));
 
-            var state = await installs.InstallAsync(
-                manifest, platformKey, preferCore: !parse.GetValue(complete), progress, ct);
+            var (state, failure) = await TryInstallAsync(output, () => installs.InstallAsync(
+                manifest, platformKey, preferCore: !parse.GetValue(complete), progress, ct));
+            if (state is null)
+                return failure;
 
             return output.Ok(
                 new { version = state.Version, layout = state.Layout, dir = installs.GameDirOf(state) },
@@ -99,8 +131,17 @@ public static class PlayerCommands
             Description = "report whether an update exists and exit without installing",
         };
 
+        // Optional, unlike install's: without it update keeps its old feed order, so existing scripts
+        // see no change. With it, the same feed the desktop launcher uses for that channel — which is
+        // what makes `update --check` agree with a beta install instead of comparing it to stable.
+        var channel = new Option<string?>("--channel")
+        {
+            Description = "stable or beta; omit for the default feed order",
+        };
+
         var command = new Command("update", "update the installed game in place");
         command.Options.Add(check);
+        command.Options.Add(channel);
 
         command.SetAction(async (parse, ct) =>
         {
@@ -110,7 +151,7 @@ public static class PlayerCommands
             var installs = new InstallService(paths, new DownloadService(http));
             var installed = installs.LoadCurrent();
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct);
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, parse.GetValue(channel));
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
@@ -136,8 +177,11 @@ public static class PlayerCommands
 
             // Stay on whatever layout is already installed. InstalledState normalizes the old "fat"
             // spelling on read, so a marker written before the rename compares correctly here.
-            var state = await installs.InstallAsync(manifest, PlatformKey.Current,
-                preferCore: installed?.Layout != InstalledState.LayoutComplete, progress, ct);
+            var (state, failure) = await TryInstallAsync(output, () => installs.InstallAsync(
+                manifest, PlatformKey.Current,
+                preferCore: installed?.Layout != InstalledState.LayoutComplete, progress, ct));
+            if (state is null)
+                return failure;
 
             return output.Ok(
                 new { version = state.Version, layout = state.Layout },

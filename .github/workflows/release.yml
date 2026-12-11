@@ -8,19 +8,22 @@ name: release
 # alternative, tagging by hand, is how a repo ends up with code that has been "released" for weeks
 # and no artifact anybody can install.
 #
-# What a release carries, and why it is three different shapes:
+# What a release carries:
 #
-#   - The WINDOWS launcher as a Velopack package (Setup.exe, the portable zip, a full .nupkg and
-#     releases.win.json). This is the only artifact self-update can consume: SelfUpdateService
-#     points a Velopack GithubSource at THIS repo (LauncherConfig.LauncherRepoUrl) and that source
-#     finds its packages by reading releases.win.json off the newest release. Nothing here may
-#     rename vpk's output for that reason.
-#   - The LINUX and MACOS launcher as plain self-contained tarballs, NOT Velopack. `vpk pack` wants
-#     an AppImage icon on Linux and a .icns on macOS, and the only image in this repo is a
-#     tray-sized PNG. Self-update is already inert on those platforms (UpdateManager.IsInstalled is
-#     false for anything not Velopack-installed), so a tarball is honest about what it is rather
-#     than a package that claims an update path it does not have. Real icon assets are the
-#     prerequisite for changing this, not workflow changes.
+#   - The LAUNCHER as a Velopack package on all three platforms. Velopack is the only shape
+#     self-update can consume: SelfUpdateService points a GithubSource at THIS repo
+#     (LauncherConfig.LauncherRepoUrl) and that source finds its packages by reading
+#     releases.<channel>.json off the newest release, where the channel is the one baked in at pack
+#     time (win, linux, osx). Nothing here may rename vpk's output for that reason. Per platform:
+#       Windows  VortexLauncher-win-Setup.exe (+ -win-Portable.zip)
+#       Linux    VortexLauncher.AppImage — one file; Velopack rewrites it in place on update
+#       macOS    VortexLauncher-osx-Setup.pkg (+ -osx-Portable.zip, the bare .app). The .pkg is the
+#                one to hand a player: it installs to /Applications, so the app is not run from
+#                Downloads under App Translocation (where it cannot update itself), and it opens the
+#                app when it finishes. Unsigned for now, so Gatekeeper asks once ("Open Anyway").
+#   - The launcher ALSO as plain tarballs for Linux and macOS, as before. Nothing installed reads
+#     them; they are here only because the website's download button still links them. Drop them
+#     once it links the Velopack assets above.
 #   - The `vortex` CLI for all three, self-contained. This is what an operator installs on a box to
 #     run `vortex runner run`, and until this workflow existed there was no way to obtain it that
 #     did not involve a .NET SDK and a checkout.
@@ -130,15 +133,13 @@ jobs:
         include:
           - os: windows-latest
             rid: win-x64
-            velopack: true
           - os: ubuntu-latest
             rid: linux-x64
-            velopack: false
           # arm64: every Mac Apple still sells is arm64, and an x64 build would be the one that
-          # needs Rosetta. Revisit only if an Intel Mac player turns up.
+          # needs Rosetta. An Intel build would be a second row with its own Velopack --channel
+          # (osx-x64), so the two never offer each other's packages as updates.
           - os: macos-latest
             rid: osx-arm64
-            velopack: false
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -169,7 +170,6 @@ jobs:
       # and then cannot read its own release feed, so the version is read out of the csproj rather
       # than written down a second time here.
       - name: Pack the launcher with Velopack
-        if: matrix.velopack
         run: |
           vpk_version=$(sed -n 's|.*Include="Velopack" Version="\([^"]*\)".*|\1|p' \
             src/Launcher.Desktop/Launcher.Desktop.csproj)
@@ -184,39 +184,92 @@ jobs:
             || dotnet tool update -g vpk --version "$vpk_version"
           export PATH="$PATH:$HOME/.dotnet/tools"
 
-          # VortexLauncher.exe, matching <AssemblyName>. VelopackApp.Build().Run() is already the
-          # first statement in Program.cs, which is what makes the packaged app handle its own
-          # install/update/uninstall hooks.
+          # Icons come from packaging/icons (make-icons.py); vpk wants a different format per OS.
+          case "$RID" in
+            win-*)
+              # VortexLauncher.exe, matching <AssemblyName>.
+              platform=(--mainExe VortexLauncher.exe --icon packaging/icons/VortexLauncher.ico)
+              ;;
+            linux-*)
+              # Categories go into the AppImage's .desktop entry, which is what a menu integrator
+              # (and phase 3's own first-run entry) reads.
+              platform=(--mainExe VortexLauncher --icon packaging/icons/VortexLauncher.png
+                        --categories Game)
+              ;;
+            osx-*)
+              # bundleId is the app's identity to macOS (preferences, permissions, the LaunchAgent
+              # Autostart writes uses the same name), so like packId it is frozen once shipped.
+              #
+              # --signAppIdentity "-" is an AD-HOC signature, not a certificate. vpk adds UpdateMac
+              # and sq.version to the bundle after `dotnet publish` signed the executable, and an
+              # Apple Silicon Mac reports a quarantined bundle whose signature does not cover its
+              # contents as "damaged" — with no Open Anyway button. Re-signing the whole bundle
+              # ad-hoc keeps it consistent, so Gatekeeper treats it as merely unidentified, which
+              # is the one-time Open Anyway the website explains. The verify step below checks it.
+              platform=(--mainExe VortexLauncher --icon packaging/icons/VortexLauncher.icns
+                        --bundleId com.vortexfps.vortexlauncher --signAppIdentity "-")
+              ;;
+            *)
+              echo "::error::no Velopack settings for $RID"
+              exit 1
+              ;;
+          esac
+
+          # VelopackApp.Build().Run() is already the first statement in Program.cs, which is what
+          # makes the packaged app handle its own install/update/uninstall hooks.
           #
           # packId is the identity Velopack matches an installed app to its updates by, so it is
           # frozen at VortexLauncher regardless of what the thing is called — changing it orphans
-          # every install in the field. packTitle is the display name, and is what the Start Menu
-          # shortcut takes; without it the shortcut falls back to the id and reads "VortexLauncher".
+          # every install in the field. packTitle is the display name: the Start Menu shortcut,
+          # the AppImage menu entry and the macOS bundle ("Vortex Arena.app") all take it.
           vpk pack \
             --packId VortexLauncher \
             --packTitle "Vortex Arena" \
             --packAuthors "VortexFPS" \
             --packVersion "$VERSION" \
             --packDir stage/launcher \
-            --mainExe VortexLauncher.exe \
-            --outputDir dist
+            --outputDir dist \
+            "${platform[@]}"
 
-          # Deliberately not renamed. GithubSource locates the .nupkg through releases.win.json, and
-          # that index refers to the file by the name vpk gave it.
+          # Deliberately not renamed. GithubSource locates the .nupkg through releases.<channel>.json,
+          # and that index refers to the file by the name vpk gave it.
           ls -la dist
 
-      # tar.gz rather than a zip so the executable bit survives, which matters for both of these:
-      # one is a launcher a player double-clicks and the other is a binary an operator runs from a
-      # systemd unit.
-      - name: Archive the launcher (no Velopack on this platform)
-        if: ${{ !matrix.velopack }}
+      # A package that does not start is worse than no package: it is what the download button
+      # hands a new player. --smoke resolves paths and reads the release feed without opening a
+      # window, so it runs headless — and on macOS it is the proof that the ad-hoc, hardened-runtime
+      # bundle still lets .NET JIT. Windows is not smoked here: the Release exe is a GUI-subsystem
+      # binary whose stdout goes nowhere, and its package shape predates this step.
+      - name: Smoke the packaged launcher
+        if: runner.os != 'Windows'
+        run: |
+          case "$RID" in
+            linux-*)
+              # Extract-and-run because a hosted runner is not guaranteed a usable FUSE; a
+              # player's desktop is, and the AppImage's own runtime needs only fusermount(3).
+              APPIMAGE_EXTRACT_AND_RUN=1 ./dist/VortexLauncher.AppImage --smoke
+              ;;
+            osx-*)
+              app_dir="$RUNNER_TEMP/portable"
+              ditto -x -k dist/VortexLauncher-osx-Portable.zip "$app_dir"
+              app="$app_dir/Vortex Arena.app"
+              # The seal has to cover every file, or a quarantined copy is "damaged".
+              codesign --verify --deep --strict --verbose=2 "$app"
+              codesign -dv "$app" 2>&1 | grep -E "Identifier|Signature|flags"
+              "$app/Contents/MacOS/VortexLauncher" --smoke
+              ;;
+          esac
+
+      # tar.gz rather than a zip so the executable bit survives. Kept only for the website's current
+      # links; see the header.
+      - name: Archive the launcher as a tarball (transitional)
+        if: runner.os != 'Windows'
         # COPYFILE_DISABLE keeps BSD tar on macOS from writing an AppleDouble ._ sidecar next to
         # every entry; harmless, but it doubles the file count and confuses anyone who extracts it
         # on Linux.
         env:
           COPYFILE_DISABLE: "1"
         run: |
-          mkdir -p dist
           tar -czf "dist/VortexLauncher-$VERSION-$RID.tar.gz" -C stage/launcher .
 
       - name: Archive the vortex CLI
@@ -260,14 +313,17 @@ jobs:
           path: dist
 
       # Every platform is required. `package` runs fail-fast: false so that a broken platform is
-      # diagnosable, not so that a release can ship without it — a release missing its Windows
-      # Velopack assets is one that no installed launcher can update to, and it would still be the
-      # release GithubSource resolves to.
-      # The Velopack names here are vpk's, verified against a real `vpk pack 1.2.0` run rather than
-      # guessed: releases.win.json is the index GithubSource reads and it names the .nupkg and only
-      # the .nupkg, so that pair is what an installed launcher needs in order to update at all. The
-      # Setup.exe and the portable zip appear in assets.win.json instead, which is vpk's own upload
-      # manifest — which is also the reason nothing in this workflow renames any of them.
+      # diagnosable, not so that a release can ship without it — a release missing one platform's
+      # Velopack assets is one that no installed launcher on that platform can update to, and it
+      # would still be the release GithubSource resolves to.
+      #
+      # The Velopack names here are vpk's: Windows and Linux verified against real `vpk pack 1.2.0`
+      # runs, macOS read from vpk 1.2.0's DefaultName.cs (vpk cannot pack for macOS off a Mac).
+      # releases.<channel>.json is the index GithubSource reads and it names the .nupkg and only the
+      # .nupkg, so each such pair is what an installed launcher needs in order to update at all. The
+      # installers and portables appear in assets.<channel>.json instead, vpk's own upload manifest.
+      # Only the Windows default channel gets an unsuffixed .nupkg, and only Linux an unsuffixed
+      # portable (the AppImage), so the three platforms never collide in one release.
       - name: Check the release is complete before creating it
         run: |
           cd dist
@@ -282,7 +338,14 @@ jobs:
             "VortexLauncher-$VERSION-full.nupkg" \
             "VortexLauncher-win-Setup.exe" \
             "VortexLauncher-win-Portable.zip" \
-            "releases.win.json"; do
+            "releases.win.json" \
+            "VortexLauncher-$VERSION-linux-full.nupkg" \
+            "VortexLauncher.AppImage" \
+            "releases.linux.json" \
+            "VortexLauncher-$VERSION-osx-full.nupkg" \
+            "VortexLauncher-osx-Setup.pkg" \
+            "VortexLauncher-osx-Portable.zip" \
+            "releases.osx.json"; do
             if [ ! -f "$f" ]; then
               echo "::error::$f is missing from the release"
               missing=1
@@ -303,16 +366,28 @@ jobs:
           cat > notes.md <<EOF
           Launcher release \`$VERSION\`, built from \`${GITHUB_SHA:0:7}\` on \`stable\`.
 
+          Every launcher below updates itself after this (automatically, or on your say-so,
+          depending on the **launcher updates** setting).
+
           ### Windows
 
-          \`VortexLauncher-win-Setup.exe\` — the installed launcher. Only this one self-updates:
-          later releases are picked up automatically (or on your say-so, depending on the
-          **launcher updates** setting).
+          \`VortexLauncher-win-Setup.exe\`. Not signed yet: if SmartScreen stops it, choose
+          **More info → Run anyway**.
 
-          ### Linux and macOS
+          ### Linux
 
-          \`VortexLauncher-$VERSION-<platform>.tar.gz\` — self-contained, extract and run. These are
-          **not** self-updating; installing a new launcher means downloading the next one.
+          \`VortexLauncher.AppImage\`. Make it executable (\`chmod +x VortexLauncher.AppImage\`)
+          and run it. Keep it somewhere permanent: updates rewrite this file in place.
+
+          ### macOS (Apple Silicon)
+
+          \`VortexLauncher-osx-Setup.pkg\` installs **Vortex Arena** into Applications and opens
+          it. Not notarized yet: the first time, macOS refuses it; open **System Settings → Privacy &
+          Security**, choose **Open Anyway**, and run the installer again.
+
+          The \`VortexLauncher-<version>-<platform>.tar.gz\` launcher archives are the old
+          non-updating builds, kept for links that still point at them. If you use one, switch to the
+          files above once.
 
           ### Servers
 

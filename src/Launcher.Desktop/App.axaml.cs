@@ -58,6 +58,10 @@ public class App : Application
             if (!startHidden)
                 _window.Show();
 
+            // An AppImage is a file in Downloads until something puts it in the menu. Off the UI
+            // thread: it is a few small file writes, but none of them is worth delaying the window.
+            _ = Task.Run(() => System.Diagnostics.Trace.WriteLine($"[launcher] {LinuxMenuEntry.Ensure()}"));
+
             // The tray can be turned on and off from Settings without a restart.
             _vm.Settings.Applied += s =>
             {
