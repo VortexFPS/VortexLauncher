@@ -26,19 +26,35 @@ public static class Autostart
     private const string WindowsRunKey = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     private const string EntryName = "VortexLauncher";
 
-    /// <summary>The launcher's own executable, or null when there is not one to point at — a
-    /// <c>dotnet run</c> dev build's ProcessPath is the dotnet host, and registering THAT to run at
+    /// <summary>The launcher's own executable, or null when there is not one to point at.</summary>
+    private static string? ExecutablePath => ResolveExecutable(
+        Environment.ProcessPath,
+        Environment.GetEnvironmentVariable("APPIMAGE"),
+        Environment.GetEnvironmentVariable("APPDIR"));
+
+    /// <summary>What a login entry (or a menu entry) should run to start this launcher again.
+    ///
+    /// Inside an AppImage, ProcessPath is the binary under the runtime's FUSE mount
+    /// (<c>/tmp/.mount_XXXX/usr/bin/VortexLauncher</c>), which is gone the moment the launcher
+    /// exits; the runtime puts the <c>.AppImage</c> file's own path in <c>APPIMAGE</c>, and that is
+    /// the one that survives a reboot — and a Velopack update, which rewrites that file in place.
+    ///
+    /// APPIMAGE and APPDIR (the mount) are inherited by every child of an AppImage, an editor's
+    /// integrated terminal included, so they describe THIS process only when it is running out of
+    /// that mount. Otherwise a dev build or a tarball started from such a terminal would register
+    /// the other app to start at login.
+    ///
+    /// A <c>dotnet run</c> dev build's ProcessPath is the dotnet host, and registering THAT to run at
     /// login would start something that is not this launcher.</summary>
-    private static string? ExecutablePath
+    public static string? ResolveExecutable(string? processPath, string? appImage, string? appDir)
     {
-        get
-        {
-            var path = Environment.ProcessPath;
-            if (path is null)
-                return null;
-            var name = Path.GetFileNameWithoutExtension(path);
-            return name.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? null : path;
-        }
+        if (processPath is null)
+            return null;
+        if (!string.IsNullOrEmpty(appImage) && !string.IsNullOrEmpty(appDir)
+            && processPath.StartsWith(Path.TrimEndingDirectorySeparator(appDir) + "/", StringComparison.Ordinal))
+            return appImage;
+        var name = Path.GetFileNameWithoutExtension(processPath);
+        return name.Equals("dotnet", StringComparison.OrdinalIgnoreCase) ? null : processPath;
     }
 
     /// <summary>Apply the setting. Returns null on success, or a sentence explaining why not.</summary>
