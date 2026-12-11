@@ -76,12 +76,22 @@ Three things it deliberately leaves uncovered:
   contract with a server (`--dedicated --port --userdir +map`, a UDP port answering `getinfo`, eventlog
   lines on stdout, stdin for commands, an exit code) and nothing beyond it, so a green nightly says the
   runner's lifecycle works, not that the game boots.
-- **Real downloads.** The nightly starts from a build already on disk. `vortex install`, the release
-  feed, checksum verification and signature checks are exercised in `tests/Launcher.Tests` with
-  `IDownloader` stubbed, so a broken `latest.json` or a hijacked `releases/latest` will not surface
-  here.
-- **Windows and macOS install paths.** `runs-on: ubuntu-latest`, and the Linux binary name is the only
-  one probed for. The macOS `ditto` extract path still has no machine in CI at all.
+- **Real downloads.** The nightly starts from a build already on disk. Real downloads are the job of
+  `nightly-install` (below).
+- **Windows and macOS runner paths.** `runs-on: ubuntu-latest`, and the Linux binary name is the only
+  one probed for.
+
+## Nightly first install
+
+`.github/workflows/nightly-install.yml` (04:41 UTC, plus `workflow_dispatch`) does what a new player's
+first launch does, against the **real** game feed, on Windows, Linux and macOS runners: `vortex install
+--channel beta` into a scratch `--data-root`, then checks that the game binary is on disk, that `update
+--check` finds nothing more to do, and that staging was left empty. Every other test stubs the network,
+so this is the only thing that notices a feed resolving to nothing installable, a release whose checksum
+does not match its bytes, an archive layout the launcher no longer reads, or the macOS `ditto` path
+failing on a real Mac. Red means a new player on that OS cannot install the game right now. The job
+passes `VORTEX_GITHUB_TOKEN` because hosted runners share their IPs and the unauthenticated API budget
+with everyone else; players never need it.
 
 ## Layout
 
@@ -103,10 +113,11 @@ cannot touch the box and every operation goes to a runner over the protocol.
 
 | Piece | File | Job |
 |---|---|---|
-| Feeds | `src/Launcher.Core/ReleaseFeeds.cs` | `latest.json` via `/releases/latest/download` (no API quota) → GitHub API fallback (sees prereleases) |
+| Feeds | `src/Launcher.Core/ReleaseFeeds.cs` | `latest.json` via `/releases/latest/download` (no API quota) → GitHub API fallback (sees prereleases; returns the newest `v*` build with a fully uploaded, checksummed package for this platform, skipping `engine-*` template releases) |
 | Manifest | `src/Launcher.Core/Manifest.cs` | `latest.json` model (emitted by `tools/make-manifest.py` **in the game repo's** release job) |
-| Download | `src/Launcher.Core/DownloadService.cs` | resumable (Range), sha256-verified — refuses checksum-less files |
-| Install | `src/Launcher.Core/InstallService.cs` | staging extract → atomic move → `current.json` flip; keeps N-1 for rollback; shared content-addressed asset store for `-core` installs |
+| Download | `src/Launcher.Core/DownloadService.cs` | resumable (Range), sha256-verified — refuses checksum-less files; retries drops, stalls (60 s without a byte), 5xx and 429 with backoff, resuming each time |
+| Install | `src/Launcher.Core/InstallService.cs` | staging extract → atomic move → `current.json` flip; keeps N-1 for rollback; shared content-addressed asset store for `-core` installs; refuses up front without the disk space; sweeps stale staging; retries the final move (Windows scanners) |
+| Install lock | `src/Launcher.Core/InstallLock.cs` | one install per data root across the launcher, a second window and the CLI (`game/.install.lock`, released by the OS if the process dies) |
 | Extract | `src/Launcher.Core/ArchiveExtractor.cs` | `System.IO.Compression` on Windows/Linux; `ditto` on macOS, where the managed extractor drops the `.app`'s symlinks |
 | Launch | `src/Launcher.Core/GameLauncher.cs` | spawns the game; `--data <store>` for core installs (complete installs self-resolve) |
 | Source build | `src/Launcher.Core/SourceProvider.cs` | clone, export, verify, package, stage; `vortex source *`, the desktop sheet, and `/api/v1/sources` all drive this one class |
@@ -192,9 +203,10 @@ reason: the beta channel asks `GitHubApiFeed` *first* (`ChannelFeeds`), and that
 GitHub API at 60 requests/hour. Now that beta is the default channel, that floor is load-bearing for
 every install rather than for the ones that opted in.
 
-**Not covered:** the CLI. `vortex install`/`update` still read `LauncherHttp.DefaultFeed` directly
-and honour neither `channel` nor any of these settings — `vortex update --check` is the only
-scheduling primitive it offers, and nothing in this repo schedules it. A box running `vortex runner
+**Partly covered:** the CLI. `vortex install --channel` and `vortex update --channel` use the same
+feed order the launcher uses for that channel (`update` without it keeps the old default order), but
+neither reads `settings.json` — `vortex update --check` is the only scheduling primitive it offers,
+and nothing in this repo schedules it. A box running `vortex runner
 run` does not auto-update its game builds.
 
 ## Runner metrics
