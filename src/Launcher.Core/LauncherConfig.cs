@@ -57,8 +57,12 @@ public static class LauncherConfig
     public const string LatestManifestSignatureUrl = LatestManifestUrl + ".minisig";
 
     /// <summary>Fallback/beta: the Releases API listing (rate-limited 60/hr unauthenticated —
-    /// never the default path). Also the only path that sees prereleases.</summary>
-    public const string ReleasesApiUrl = $"https://api.github.com/repos/{Repo}/releases?per_page=10";
+    /// never the default path). Also the only path that sees prereleases.
+    ///
+    /// 30 rather than 10 because the repo also publishes <c>engine-*</c> template releases, which
+    /// the feed skips; a run of those must not push every game build off the page. Still one
+    /// request.</summary>
+    public const string ReleasesApiUrl = $"https://api.github.com/repos/{Repo}/releases?per_page=30";
 
     public static string UserAgent =>
         $"VortexLauncher/{typeof(LauncherConfig).Assembly.GetName().Version?.ToString(3) ?? "dev"}";

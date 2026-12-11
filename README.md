@@ -76,12 +76,22 @@ Three things it deliberately leaves uncovered:
   contract with a server (`--dedicated --port --userdir +map`, a UDP port answering `getinfo`, eventlog
   lines on stdout, stdin for commands, an exit code) and nothing beyond it, so a green nightly says the
   runner's lifecycle works, not that the game boots.
-- **Real downloads.** The nightly starts from a build already on disk. `vortex install`, the release
-  feed, checksum verification and signature checks are exercised in `tests/Launcher.Tests` with
-  `IDownloader` stubbed, so a broken `latest.json` or a hijacked `releases/latest` will not surface
-  here.
-- **Windows and macOS install paths.** `runs-on: ubuntu-latest`, and the Linux binary name is the only
-  one probed for. The macOS `ditto` extract path still has no machine in CI at all.
+- **Real downloads.** The nightly starts from a build already on disk. Real downloads are the job of
+  `nightly-install` (below).
+- **Windows and macOS runner paths.** `runs-on: ubuntu-latest`, and the Linux binary name is the only
+  one probed for.
+
+## Nightly first install
+
+`.github/workflows/nightly-install.yml` (04:41 UTC, plus `workflow_dispatch`) does what a new player's
+first launch does, against the **real** game feed, on Windows, Linux and macOS runners: `vortex install
+--channel beta` into a scratch `--data-root`, then checks that the game binary is on disk, that `update
+--check` finds nothing more to do, and that staging was left empty. Every other test stubs the network,
+so this is the only thing that notices a feed resolving to nothing installable, a release whose checksum
+does not match its bytes, an archive layout the launcher no longer reads, or the macOS `ditto` path
+failing on a real Mac. Red means a new player on that OS cannot install the game right now. The job
+passes `VORTEX_GITHUB_TOKEN` because hosted runners share their IPs and the unauthenticated API budget
+with everyone else; players never need it.
 
 ## Layout
 
@@ -103,10 +113,11 @@ cannot touch the box and every operation goes to a runner over the protocol.
 
 | Piece | File | Job |
 |---|---|---|
-| Feeds | `src/Launcher.Core/ReleaseFeeds.cs` | `latest.json` via `/releases/latest/download` (no API quota) → GitHub API fallback (sees prereleases) |
+| Feeds | `src/Launcher.Core/ReleaseFeeds.cs` | `latest.json` via `/releases/latest/download` (no API quota) → GitHub API fallback (sees prereleases; returns the newest `v*` build with a fully uploaded, checksummed package for this platform, skipping `engine-*` template releases) |
 | Manifest | `src/Launcher.Core/Manifest.cs` | `latest.json` model (emitted by `tools/make-manifest.py` **in the game repo's** release job) |
-| Download | `src/Launcher.Core/DownloadService.cs` | resumable (Range), sha256-verified — refuses checksum-less files |
-| Install | `src/Launcher.Core/InstallService.cs` | staging extract → atomic move → `current.json` flip; keeps N-1 for rollback; shared content-addressed asset store for `-core` installs |
+| Download | `src/Launcher.Core/DownloadService.cs` | resumable (Range), sha256-verified — refuses checksum-less files; retries drops, stalls (60 s without a byte), 5xx and 429 with backoff, resuming each time |
+| Install | `src/Launcher.Core/InstallService.cs` | staging extract → atomic move → `current.json` flip; keeps N-1 for rollback; shared content-addressed asset store for `-core` installs; refuses up front without the disk space; sweeps stale staging; retries the final move (Windows scanners) |
+| Install lock | `src/Launcher.Core/InstallLock.cs` | one install per data root across the launcher, a second window and the CLI (`game/.install.lock`, released by the OS if the process dies) |
 | Extract | `src/Launcher.Core/ArchiveExtractor.cs` | `System.IO.Compression` on Windows/Linux; `ditto` on macOS, where the managed extractor drops the `.app`'s symlinks |
 | Launch | `src/Launcher.Core/GameLauncher.cs` | spawns the game; `--data <store>` for core installs (complete installs self-resolve) |
 | Source build | `src/Launcher.Core/SourceProvider.cs` | clone, export, verify, package, stage; `vortex source *`, the desktop sheet, and `/api/v1/sources` all drive this one class |
@@ -192,9 +203,10 @@ reason: the beta channel asks `GitHubApiFeed` *first* (`ChannelFeeds`), and that
 GitHub API at 60 requests/hour. Now that beta is the default channel, that floor is load-bearing for
 every install rather than for the ones that opted in.
 
-**Not covered:** the CLI. `vortex install`/`update` still read `LauncherHttp.DefaultFeed` directly
-and honour neither `channel` nor any of these settings — `vortex update --check` is the only
-scheduling primitive it offers, and nothing in this repo schedules it. A box running `vortex runner
+**Partly covered:** the CLI. `vortex install --channel` and `vortex update --channel` use the same
+feed order the launcher uses for that channel (`update` without it keeps the old default order), but
+neither reads `settings.json` — `vortex update --check` is the only scheduling primitive it offers,
+and nothing in this repo schedules it. A box running `vortex runner
 run` does not auto-update its game builds.
 
 ## Runner metrics
@@ -458,22 +470,37 @@ Debug-only CI was not compiling the configuration the artifacts are cut from.
 | Asset | Platform | Self-updates |
 |---|---|---|
 | `VortexLauncher-win-Setup.exe`, `-win-Portable.zip`, `-<ver>-full.nupkg`, `releases.win.json` | Windows | yes, Velopack |
-| `VortexLauncher-<ver>-linux-x64.tar.gz`, `-osx-arm64.tar.gz` | Linux, macOS | no |
+| `VortexLauncher.AppImage`, `-<ver>-linux-full.nupkg`, `releases.linux.json` | Linux | yes, Velopack |
+| `VortexLauncher-osx-Setup.pkg`, `-osx-Portable.zip`, `-<ver>-osx-full.nupkg`, `releases.osx.json` | macOS (arm64) | yes, Velopack |
+| `VortexLauncher-<ver>-linux-x64.tar.gz`, `-osx-arm64.tar.gz` | Linux, macOS | no — transitional, see below |
 | `vortex-<ver>-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz}` | all three | no |
 | `SHA256SUMS` | — | — |
 
 Three things about that table are worth the words:
 
-**Only Windows gets a Velopack package,** and the reason is icon assets, not effort. `vpk pack`
-wants an AppImage icon on Linux and an `.icns` on macOS, and the only image in this repo is
-`src/Launcher.Desktop/Assets/tray-icon.png`, sized for a tray. Self-update is already inert off
-Windows — `UpdateManager.IsInstalled` is false for anything not Velopack-installed — so a tarball
-is honest about what it is, where a package would advertise an update path it does not have.
-Producing real icon assets is the prerequisite for changing this; macOS additionally has no signing
-identity and no Mac in CI.
+**All three platforms are Velopack packages.** Icons live in `packaging/icons/`, generated from
+the website's app icon by `make-icons.py` (`.ico` embedded in the exe and given to vpk, `.icns` for
+the `.app`, a 512 px PNG for the AppImage) plus `Assets/window-icon.png` for the title bar. What a
+player should be handed per platform is the Setup.exe, the AppImage, and the **`.pkg`** on macOS:
+it installs into `/Applications` and opens the app, where the portable zip would leave the `.app`
+in Downloads to run under App Translocation, from which it cannot update itself. Nothing is signed.
+Windows SmartScreen and macOS Gatekeeper each ask once; the macOS bundle is signed **ad-hoc**
+(`--signAppIdentity -`) because vpk adds files after `dotnet publish` signed the executable, and an
+Apple Silicon Mac calls a quarantined bundle with a stale signature "damaged" rather than offering
+Open Anyway. The macOS job checks that with `codesign --verify --deep --strict`, and runs the
+packaged app's `--smoke` (which is also the proof .NET can JIT under the hardened runtime vpk
+signs with); the Linux job smokes the AppImage the same way. The AppImage carries vpk's static
+type2 runtime, so it needs `fusermount`/`fusermount3` and not libfuse2.
 
-**Nothing renames vpk's output.** `releases.win.json` is the index `GithubSource` reads and it
-names the `.nupkg` by filename; `assets.win.json` names the installer and the portable zip. Renaming
+The Linux and macOS **tarballs** are still attached only because the website's download button
+links them. Nothing installed reads them; remove them from `release.yml` once the site links the
+Velopack assets. Those names do not change between versions (`VortexLauncher-win-Setup.exe`,
+`VortexLauncher.AppImage`, `VortexLauncher-osx-Setup.pkg`), so the site can link
+`releases/latest/download/<name>` without calling the API.
+
+**Nothing renames vpk's output.** `releases.<channel>.json` (`win`, `linux`, `osx`, the channel
+vpk bakes into each package and `UpdateManager` asks for) is the index `GithubSource` reads and it
+names the `.nupkg` by filename; `assets.<channel>.json` names the installer and the portable. Renaming
 any of them breaks the lookup that makes an installed launcher updatable.
 
 **Releases are published full, not prerelease.** `SelfUpdateService` passes
@@ -490,10 +517,12 @@ publishing launcher packages to the game repo would resolve `releases/latest` th
 release, 404 `latest.json` and silently drop every launcher onto the rate-limited API feed. This
 supersedes ADR-0015 §7, which predates the extraction.
 
-Not covered: **no Velopack round trip has been run.** `vpk pack` output was verified against a real
-1.2.0 run — the tool confirms `VelopackApp.Run()` is wired, and the assets are what the table says
-— but installing a `Setup.exe` and having it update itself to the next release needs two releases
-and a Windows box. The second stable commit is the first chance to see it work.
+Not covered: **no Velopack round trip has been run.** `vpk pack` output was verified against real
+1.2.0 runs for Windows and Linux (macOS names come from vpk's source: it cannot pack for macOS off a
+Mac), and the packaged AppImage was run — but installing a package and having it update itself to
+the next release needs two releases. The second stable commit is the first chance to see it work,
+on each platform. The macOS job has never run at all, so its first release is also the first time
+the ad-hoc signing and `.pkg` path meet a real Mac.
 
 Also not covered: **the SDK is not pinned.** `setup-dotnet`'s `dotnet-version: 8.0.x` only
 guarantees 8.0.x is *present*; `dotnet` picks the highest SDK on the image, which is how a C# 14
@@ -505,8 +534,12 @@ specifically.
 Packing by hand, which is what the workflow does per platform:
 
 ```bash
-dotnet publish src/Launcher.Desktop -c Release -r win-x64 --self-contained -p:Version=<ver> -o pub
-vpk pack --packId VortexLauncher --packVersion <ver> --packDir pub --mainExe VortexLauncher.exe
+dotnet publish src/Launcher.Desktop -c Release -r linux-x64 --self-contained -p:Version=<ver> -o pub
+vpk pack --packId VortexLauncher --packTitle "Vortex Arena" --packVersion <ver> --packDir pub \
+  --mainExe VortexLauncher --icon packaging/icons/VortexLauncher.png --categories Game
+# win-x64: --mainExe VortexLauncher.exe --icon packaging/icons/VortexLauncher.ico
+# osx-arm64 (on a Mac): --mainExe VortexLauncher --icon packaging/icons/VortexLauncher.icns \
+#   --bundleId com.vortexfps.vortexlauncher --signAppIdentity -
 ```
 
 ## Known prototype gaps
@@ -536,8 +569,8 @@ vpk pack --packId VortexLauncher --packVersion <ver> --packDir pub --mainExe Vor
   absolute path to `--userdir` when it spawns a server, which Godot reads as a name.
 - **Nothing here has run against a real Velopack-installed launcher.** A commit to `stable` now
   packages one (see *Releasing the launcher*), which closes the half of this gap that was "nothing
-  produces a package". What remains is that nobody has installed the `Setup.exe` and watched it
-  update itself: that needs two releases and a Windows box. The self-update paths are guarded by
+  produces a package". What remains is that nobody has installed a package (Setup.exe, AppImage or
+  `.pkg`) and watched it update itself: that needs two releases. The self-update paths are guarded by
   `UpdateManager.IsInstalled` and are inert without it, so what is exercised today is the check, the
   mode branching and the restart gate — not an actual restart into a new build. The Windows toast
   has the same gap for the same reason: it wants the Start Menu shortcut a Velopack install creates.

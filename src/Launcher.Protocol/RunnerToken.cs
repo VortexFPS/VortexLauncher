@@ -10,9 +10,17 @@ namespace Launcher.Protocol;
 /// layout from <see cref="DefaultDataRoot"/> so there is still exactly one definition.</summary>
 public static class RunnerLayout
 {
-    /// <summary>Per-user data root when `--data-root` does not override it.</summary>
+    /// <summary>Per-user data root when `--data-root` does not override it.
+    ///
+    /// <c>DoNotVerify</c>, not the default: by default .NET returns "" for a folder that does not
+    /// exist yet, which on a fresh Linux account (no <c>~/.local/share</c>) made this the RELATIVE
+    /// path <c>VortexArena/Launcher</c> — a first install landing wherever the AppImage was started
+    /// from. Not <c>Create</c> either: that makes this getter touch the disk and throw when the home
+    /// directory is not writable (a service account running the web server), and every writer under
+    /// this root already creates the directories it writes into.</summary>
     public static string DefaultDataRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify),
         "VortexArena", "Launcher");
 
     /// <summary>runner.json: written by the runner, read by the control plane for the token hash.</summary>

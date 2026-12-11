@@ -55,4 +55,13 @@ public sealed record ReleaseManifest
 
     public ManifestPlatform? PlatformFor(string platformKey) =>
         Platforms.TryGetValue(platformKey, out var p) ? p : null;
+
+    /// <summary>Whether <see cref="InstallService.StageAsync"/> could install this release on
+    /// <paramref name="platformKey"/>: a complete bundle, or a core zip together with the assets pack
+    /// it needs. A core zip alone is not installable, so it does not count — the feed that skips
+    /// past uninstallable releases and the verdict that offers one to the player both ask this, so
+    /// neither can offer a release the installer would then refuse.</summary>
+    public bool IsInstallableOn(string platformKey) =>
+        PlatformFor(platformKey) is { } plat
+        && (plat.Bundle is not null || (plat.Core is not null && Assets is not null));
 }
