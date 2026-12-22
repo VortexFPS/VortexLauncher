@@ -114,6 +114,89 @@ public class InstallableFeedTests
         Assert.Single(http.Requests); // no SHA256SUMS fetched for releases with nothing for macOS
     }
 
+    // A release that publishes latest.json.minisig. The key is throwaway test data from a fixed seed, and the
+    // signature was made with python's cryptography package, like the fixtures in SigningTests.
+    private const string SignedManifest =
+        """{"schema":1,"version":"0.3.0-alpha","tag":"v0.3.0-alpha","channel":"prerelease","platforms":{"linux-x86_64":{"complete":{"name":"VortexArena-0.3.0-alpha-linux-x86_64.zip","root":"linux-client","size":10,"sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","url":"https://dl/signed.zip"}}}}""" + "\n";
+    private const string ManifestSignature =
+        "untrusted comment: signature from minisign secret key\n" +
+        "RWQBAgMEBQYHCHqxZzuUy/83ECDKsXao4mZKftinQnrjFmiUW1EoG3tjIj5Toqga6vpMSe7HNvD75DCr90aE9w37ZpZvci4DCAk=\n" +
+        "trusted comment: timestamp:1764460800\tfile:latest.json\n" +
+        "fF671yDx71YfSuKxo9+K0ywMSGHKnh1ttUyj8+Jb+fcp806Jut77OVXtI8xwILxvf7aAm7IbnvjEV6h9OfK4Dg==\n";
+    private static readonly MinisignPublicKey TestKey =
+        MinisignPublicKey.Parse("RWQBAgMEBQYHCODbfsr9fC6psreM15rgyZRmLf/5t7RRH2DYm183RkeC");
+
+    /// <summary>A listing with one release under <paramref name="tag"/>, whose latest.json and signature are
+    /// served as given; null means listed but failing to download.</summary>
+    private static GitHubApiFeed SignedFeed(string? manifest, string? signature, string tag = "v0.3.0-alpha",
+        ManifestSignaturePolicy policy = ManifestSignaturePolicy.Required, bool listSignature = true)
+    {
+        List<string> assets = [Asset($"VortexArena-{tag[1..]}-linux-x86_64.zip"), Asset("latest.json")];
+        if (listSignature)
+            assets.Add(Asset("latest.json.minisig"));
+        var listing = Listing(Release(tag, false, [.. assets]));
+        var http = new FakeHttp((req, _) =>
+        {
+            var body = req.RequestUri!.Host == "api.github.com" ? listing
+                : req.RequestUri.AbsolutePath.EndsWith("latest.json.minisig") ? signature
+                : req.RequestUri.AbsolutePath.EndsWith("latest.json") ? manifest
+                : null;
+            return body is null
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) };
+        });
+        return new GitHubApiFeed(http.Client(), policy, PlatformKey.Linux, [TestKey]);
+    }
+
+    [Theory]
+    [InlineData(ManifestSignaturePolicy.VerifyIfPresent)]
+    [InlineData(ManifestSignaturePolicy.Required)]
+    public async Task A_signed_prerelease_is_read_from_its_own_manifest(ManifestSignaturePolicy policy)
+    {
+        var m = await SignedFeed(SignedManifest, ManifestSignature, policy: policy)
+            .FetchLatestAsync(CancellationToken.None);
+
+        // The download and checksum come from the signed file, not from the listing.
+        Assert.Equal("https://dl/signed.zip", m!.PlatformFor(PlatformKey.Linux)!.Bundle!.Url);
+        Assert.StartsWith("cdcd", m.PlatformFor(PlatformKey.Linux)!.Bundle!.Sha256);
+        Assert.Contains("signed by key", m.SignatureStatus);
+        Assert.True(m.Prerelease);
+    }
+
+    [Fact]
+    public async Task A_changed_manifest_stops_the_update() =>
+        await Assert.ThrowsAsync<ManifestSignatureException>(() =>
+            SignedFeed(SignedManifest.Replace("signed.zip", "other.zip"), ManifestSignature,
+                policy: ManifestSignaturePolicy.VerifyIfPresent).FetchLatestAsync(CancellationToken.None));
+
+    [Fact]
+    public async Task A_signed_manifest_of_another_release_stops_the_update()
+    {
+        var ex = await Assert.ThrowsAsync<ManifestSignatureException>(() =>
+            SignedFeed(SignedManifest, ManifestSignature, tag: "v0.4.0-alpha",
+                policy: ManifestSignaturePolicy.VerifyIfPresent).FetchLatestAsync(CancellationToken.None));
+        Assert.Contains("v0.3.0-alpha", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(null, ManifestSignature)]
+    [InlineData(SignedManifest, null)]
+    public async Task A_listed_signature_that_cannot_be_checked_is_not_unsigned(string? manifest, string? signature) =>
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            SignedFeed(manifest, signature, policy: ManifestSignaturePolicy.VerifyIfPresent)
+                .FetchLatestAsync(CancellationToken.None));
+
+    [Fact]
+    public async Task An_unsigned_release_is_used_only_while_signatures_are_optional()
+    {
+        var m = await SignedFeed(SignedManifest, null, policy: ManifestSignaturePolicy.VerifyIfPresent,
+            listSignature: false).FetchLatestAsync(CancellationToken.None);
+        Assert.StartsWith("unsigned", m!.SignatureStatus);
+
+        await Assert.ThrowsAsync<UnsignableFeedException>(() =>
+            SignedFeed(SignedManifest, null, listSignature: false).FetchLatestAsync(CancellationToken.None));
+    }
+
     [Fact]
     public void A_core_zip_without_its_assets_pack_is_not_installable()
     {

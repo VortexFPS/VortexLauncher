@@ -22,14 +22,14 @@ public enum ManifestSignaturePolicy
 /// next feed, and a signature failure must stop the update, not shop around for a softer source.</summary>
 public class ManifestSignatureException(string message) : Exception(message);
 
-/// <summary>A feed that structurally cannot carry a signature, asked for under
+/// <summary>A release that carries nothing to check, met under
 /// <see cref="ManifestSignaturePolicy.Required"/>.
 ///
 /// Separate from its base class because the two need opposite handling: a failed signature check
 /// stops the update, while a feed with no signature to check is merely unusable, and the next feed
 /// in the chain may still have a signed manifest. The beta channel makes that distinction load
-/// bearing — it asks the unsignable API feed FIRST (ChannelFeeds.FeedFor), so treating this as an
-/// attack would take the whole chain down before the signed path was ever tried.</summary>
+/// bearing — it asks the API feed FIRST (ChannelFeeds.FeedFor), and an unsigned prerelease there must
+/// not stop the chain before the signed stable release is tried.</summary>
 public sealed class UnsignableFeedException(string message) : ManifestSignatureException(message);
 
 /// <summary>The launcher's release trust anchor: which keys it accepts, how strictly it insists on a
@@ -55,10 +55,8 @@ public static class ReleaseSigning
     /// <summary>THE place the release public keys live.
     ///
     /// Each entry is the base64 line from a minisign .pub file (the line after "untrusted comment:").
-    /// The list is empty because the game repo has not generated a release key yet — the launcher
-    /// therefore accepts unsigned releases today under <see cref="DefaultPolicy"/>, which is exactly
-    /// the current situation, and hard-fails any release that shows up signed by a key it does not
-    /// know. Adding the real key here is a one-line change.
+    /// The game's releases are not signed yet, so the launcher still accepts an unsigned one under
+    /// <see cref="DefaultPolicy"/>. It refuses a release signed by a key that is not listed here.
     ///
     /// <b>Rotation.</b> A hardcoded key with no rotation plan is a future outage, so: this is a
     /// LIST, and trusting two keys at once is how a key gets replaced. The order is not negotiable —
@@ -77,8 +75,9 @@ public static class ReleaseSigning
     /// one, which is worth knowing before it is needed (release-signing.md spells out the limits).</summary>
     private static readonly string[] TrustedKeyLines =
     [
-        // shape, deliberately truncated so it cannot be uncommented into a live key:
-        //   "RWQf6LRCGA9i53ml…"  — the one base64 line out of vortex-release.pub
+        // Key id B11A4E114519F464, made 2026-12-22. The secret half is
+        // worked out from a password in Bitwarden by the game repo's tools/release-signing-key.py.
+        "RWRk9BlFEU4asS7vnNhpeM1/FeL7mbYOqjSGwqsCE1+7EFKP5jHJgDgU",
     ];
 
     /// <summary>Parsed form of <see cref="TrustedKeyLines"/>. A malformed line throws here, on first
@@ -165,8 +164,8 @@ public static class ReleaseSigning
         return detail;
     }
 
-    /// <summary>Guards feeds that cannot be signed at all. The GitHub API fallback builds its
-    /// manifest client-side out of an API listing, so there is no document for anyone to have signed;
+    /// <summary>Guards releases with nothing to verify. For a release without a signed latest.json the
+    /// GitHub API feed builds a manifest client-side out of the listing, which nobody can have signed;
     /// under <see cref="ManifestSignaturePolicy.Required"/> it has to be refused rather than used,
     /// or "required" means nothing — deleting latest.json.minisig from the host would silently push
     /// every launcher onto the unsigned path, which is a downgrade attack with no attacker skill

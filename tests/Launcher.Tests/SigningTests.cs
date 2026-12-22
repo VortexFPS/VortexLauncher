@@ -249,8 +249,8 @@ public class MinisignTests
             Assert.Throws<ManifestSignatureException>(() => ReleaseSigning.Check(
                 ManifestSignaturePolicy.VerifyIfPresent, ManifestBytes, LegacySignature, "latest.json", []));
 
-        /// <summary>The state this repo actually ships in right now: no key, no signatures, updates
-        /// keep working.</summary>
+        /// <summary>The state every launcher up to v0.1.3 is in: no key, no signatures, updates keep
+        /// working.</summary>
         [Fact]
         public void An_unsigned_release_with_no_key_provisioned_is_accepted() =>
             ReleaseSigning.Check(
@@ -264,8 +264,8 @@ public class MinisignTests
         public void Required_accepts_a_valid_signature() =>
             Assert.Contains("signed by key", Check(ManifestSignaturePolicy.Required, LegacySignature));
 
-        /// <summary>The API fallback synthesizes its manifest client-side, so there is nothing to
-        /// verify. Under Required it has to be refused, or deleting one .minisig from the release
+        /// <summary>For a release without a signed latest.json the API feed synthesizes the manifest
+        /// client-side, so there is nothing to verify. Under Required it has to be refused, or deleting one .minisig from the release
         /// host would push every launcher onto an unsigned path.</summary>
         [Theory]
         [InlineData(ManifestSignaturePolicy.Off, false)]
@@ -300,12 +300,12 @@ public class MinisignTests
         public void The_shipped_default_is_verify_if_present() =>
             Assert.Equal(ManifestSignaturePolicy.VerifyIfPresent, ReleaseSigning.DefaultPolicy);
 
-        /// <summary>Guards the ordering rule: a key here before the release job signs with it is
-        /// safe, the reverse is an outage. When this starts failing, someone has provisioned the
-        /// release key — check that the game repo is not already signing with it.</summary>
+        /// <summary>Guards the ordering rule: a key must be here, in a launcher players already have,
+        /// before the release job signs with it. Changing this list means following the rotation steps
+        /// on <see cref="ReleaseSigning"/>.</summary>
         [Fact]
-        public void No_release_key_is_provisioned_yet() =>
-            Assert.Empty(ReleaseSigning.TrustedKeys);
+        public void The_release_key_is_the_one_the_game_signs_with() =>
+            Assert.Equal("B11A4E114519F464", Assert.Single(ReleaseSigning.TrustedKeys).KeyIdHex);
 
         private static string Check(ManifestSignaturePolicy policy, string? signature) =>
             ReleaseSigning.Check(policy, ManifestBytes, signature, "latest.json", Trusted);
