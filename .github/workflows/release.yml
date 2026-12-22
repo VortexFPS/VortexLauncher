@@ -241,6 +241,10 @@ jobs:
 
   publish:
     needs: [gate, package]
+    # Not "package succeeded": GitHub sometimes has no Mac free and cancels that job after 15 minutes in the
+    # queue, which used to hold back Windows and Linux too. The completeness check below still stops the
+    # release when a Windows or Linux file is missing.
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     # The only job that gets write. Creating the release also creates the tag, so nothing needs to
     # push a ref of its own.
@@ -259,10 +263,10 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # Every platform is required. `package` runs fail-fast: false so that a broken platform is
-      # diagnosable, not so that a release can ship without it — a release missing its Windows
-      # Velopack assets is one that no installed launcher can update to, and it would still be the
-      # release GithubSource resolves to.
+      # Windows and Linux are required. A release missing its Windows Velopack assets is one that no
+      # installed launcher can update to, and it would still be the release GithubSource resolves to.
+      # macOS is not: nothing updates itself from those files, so a release without them costs Mac
+      # players a wait, not a broken install. "Re-run failed jobs" on the run adds them later.
       # The Velopack names here are vpk's, verified against a real `vpk pack 1.2.0` run rather than
       # guessed: releases.win.json is the index GithubSource reads and it names the .nupkg and only
       # the .nupkg, so that pair is what an installed launcher needs in order to update at all. The
@@ -276,9 +280,7 @@ jobs:
           for f in \
             "vortex-$VERSION-win-x64.zip" \
             "vortex-$VERSION-linux-x64.tar.gz" \
-            "vortex-$VERSION-osx-arm64.tar.gz" \
             "VortexLauncher-$VERSION-linux-x64.tar.gz" \
-            "VortexLauncher-$VERSION-osx-arm64.tar.gz" \
             "VortexLauncher-$VERSION-full.nupkg" \
             "VortexLauncher-win-Setup.exe" \
             "VortexLauncher-win-Portable.zip" \
@@ -289,6 +291,15 @@ jobs:
             fi
           done
           [ "$missing" -eq 0 ] || exit 1
+
+          mac=true
+          for f in "vortex-$VERSION-osx-arm64.tar.gz" "VortexLauncher-$VERSION-osx-arm64.tar.gz"; do
+            [ -f "$f" ] || mac=false
+          done
+          if [ "$mac" = false ]; then
+            echo "::warning::no macOS files, so this release has no macOS download. Re-run the failed jobs to add them."
+          fi
+          echo "MAC=$mac" >> "$GITHUB_ENV"
 
       # Same shape as the game repo's releases, and the thing to check against before trusting a
       # download that arrived over anything but this workflow.
@@ -321,6 +332,9 @@ jobs:
 
           Verify anything here against \`SHA256SUMS\`.
           EOF
+          if [ "$MAC" = false ]; then
+            printf '\n**There is no macOS download in this release yet.** Use the one from an earlier release.\n' >> notes.md
+          fi
           cat notes.md
 
       # --target pins the release to the commit that triggered it rather than to whatever `stable`
@@ -330,6 +344,21 @@ jobs:
       # a prerelease here would be invisible to every player it is meant for.
       - name: Publish
         run: |
+          # A second attempt of the same run, once the macOS job got its machine: the packages are this
+          # run's own artifacts, so everything already published is unchanged. Add only what is missing.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' > published.txt 2>/dev/null; then
+            for f in dist/*; do
+              grep -qxF "$(basename "$f")" published.txt || gh release upload "$TAG" "$f"
+            done
+            gh release upload "$TAG" dist/SHA256SUMS --clobber
+            if [ "$MAC" = true ]; then
+              gh release view "$TAG" --json body --jq .body \
+                | grep -vF 'There is no macOS download in this release yet.' > notes.md
+              gh release edit "$TAG" --notes-file notes.md
+            fi
+            exit 0
+          fi
+
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
             --title "$TAG" \
