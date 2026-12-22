@@ -22,14 +22,14 @@ public enum ManifestSignaturePolicy
 /// next feed, and a signature failure must stop the update, not shop around for a softer source.</summary>
 public class ManifestSignatureException(string message) : Exception(message);
 
-/// <summary>A feed that structurally cannot carry a signature, asked for under
+/// <summary>A release that carries nothing to check, met under
 /// <see cref="ManifestSignaturePolicy.Required"/>.
 ///
 /// Separate from its base class because the two need opposite handling: a failed signature check
 /// stops the update, while a feed with no signature to check is merely unusable, and the next feed
 /// in the chain may still have a signed manifest. The beta channel makes that distinction load
-/// bearing — it asks the unsignable API feed FIRST (ChannelFeeds.FeedFor), so treating this as an
-/// attack would take the whole chain down before the signed path was ever tried.</summary>
+/// bearing — it asks the API feed FIRST (ChannelFeeds.FeedFor), and an unsigned prerelease there must
+/// not stop the chain before the signed stable release is tried.</summary>
 public sealed class UnsignableFeedException(string message) : ManifestSignatureException(message);
 
 /// <summary>The launcher's release trust anchor: which keys it accepts, how strictly it insists on a
@@ -165,8 +165,8 @@ public static class ReleaseSigning
         return detail;
     }
 
-    /// <summary>Guards feeds that cannot be signed at all. The GitHub API fallback builds its
-    /// manifest client-side out of an API listing, so there is no document for anyone to have signed;
+    /// <summary>Guards releases with nothing to verify. For a release without a signed latest.json the
+    /// GitHub API feed builds a manifest client-side out of the listing, which nobody can have signed;
     /// under <see cref="ManifestSignaturePolicy.Required"/> it has to be refused rather than used,
     /// or "required" means nothing — deleting latest.json.minisig from the host would silently push
     /// every launcher onto the unsigned path, which is a downgrade attack with no attacker skill

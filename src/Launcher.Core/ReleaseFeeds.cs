@@ -39,8 +39,7 @@ public sealed class ManifestFeed(HttpClient http, ManifestSignaturePolicy? polic
         var signature = await FetchSignatureAsync(ct);
         var status = ReleaseSigning.Check(_policy, published, signature, "latest.json");
 
-        // A BOM is part of the signed bytes but chokes the JSON reader, so it comes off after the check.
-        var manifest = ReleaseManifest.Parse(Utf8NoBom(published));
+        var manifest = ParsePublished(published);
         return manifest is null ? null : manifest with { SignatureStatus = status };
     }
 
@@ -67,27 +66,34 @@ public sealed class ManifestFeed(HttpClient http, ManifestSignaturePolicy? polic
         return await resp.Content.ReadAsStringAsync(ct);
     }
 
-    /// <summary>UTF-8 decode minus a byte-order mark, spelled out in bytes because the BOM is part
-    /// of what the signature covers and must not be trimmed before the check.</summary>
-    private static string Utf8NoBom(byte[] bytes) =>
-        Encoding.UTF8.GetString(
+    /// <summary>Parse latest.json from its published bytes, minus a byte-order mark. The BOM is part
+    /// of what the signature covers, so it comes off here, after the check, and not before.</summary>
+    internal static ReleaseManifest? ParsePublished(byte[] bytes) =>
+        ReleaseManifest.Parse(Encoding.UTF8.GetString(
             bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
                 ? bytes.AsSpan(3)
-                : bytes);
+                : bytes));
 }
 
 /// <summary>The fallback (and the only path that sees prereleases): list releases via the GitHub
-/// API and synthesize a manifest from the newest non-draft release's assets, taking checksums
-/// from its SHA256SUMS file, else from GitHub's own per-asset sha256 digest.
+/// API and take the newest game build this platform can install.
 ///
-/// This manifest is assembled here, on the client, out of an API listing — there is no published
-/// document for anyone to have signed, so this feed can never be signature-checked. That is fine
-/// while the policy is verify-if-present and fatal once it is required; see
+/// A release that publishes <c>latest.json.minisig</c> is read from its own signed
+/// <c>latest.json</c>, checked as <see cref="ManifestFeed"/> checks the stable one. The listing then
+/// only decides which release to look at.
+///
+/// For any other release the manifest is assembled here out of the listing, taking checksums from
+/// the SHA256SUMS file, else from GitHub's own per-asset sha256 digest. Nobody can have signed that,
+/// which is fine while the policy is verify-if-present and refused once it is required; see
 /// <see cref="ReleaseSigning.EnsureUnsignedFeedAllowed"/>.</summary>
 public sealed partial class GitHubApiFeed(
-    HttpClient http, ManifestSignaturePolicy? policy = null, string? platformKey = null)
+    HttpClient http, ManifestSignaturePolicy? policy = null, string? platformKey = null,
+    IReadOnlyList<MinisignPublicKey>? trustedKeys = null)
     : IReleaseFeed
 {
+    private const string ManifestAsset = "latest.json";
+    private const string SignatureAsset = ManifestAsset + ".minisig";
+
     private readonly ManifestSignaturePolicy _policy = policy ?? ReleaseSigning.ResolvePolicy();
 
     /// <summary>The platform a release has to be installable on to be returned. Defaults to this
@@ -113,8 +119,6 @@ public sealed partial class GitHubApiFeed(
     /// that has a verifiable package for this platform is what the player wanted.</summary>
     public async Task<ReleaseManifest?> FetchLatestAsync(CancellationToken ct)
     {
-        ReleaseSigning.EnsureUnsignedFeedAllowed(_policy, Name);
-
         using var req = new HttpRequestMessage(HttpMethod.Get, LauncherConfig.ReleasesApiUrl);
         if (Environment.GetEnvironmentVariable(TokenVariable) is { Length: > 0 } token)
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -130,11 +134,49 @@ public sealed partial class GitHubApiFeed(
                     && key == _platformKey))
                 continue;
 
-            var manifest = Synthesize(release, await FetchSumsAsync(release, ct));
+            ReleaseManifest manifest;
+            if (_policy != ManifestSignaturePolicy.Off && release.Assets.Any(a => a.Name == SignatureAsset))
+                manifest = await FetchSignedAsync(release, ct);
+            else
+            {
+                ReleaseSigning.EnsureUnsignedFeedAllowed(_policy, $"{Name}, {release.TagName}");
+                manifest = Synthesize(release, await FetchSumsAsync(release, ct));
+            }
             if (manifest.IsInstallableOn(_platformKey))
                 return manifest;
         }
         return null;
+    }
+
+    /// <summary>The release's own latest.json, once its signature checks out.
+    ///
+    /// A signature proves who wrote the file, not which release it belongs to, so the tag inside it has
+    /// to match the release it was attached to. Otherwise the signed file of an older build could be
+    /// attached to a newer tag and still pass. A listed file that then fails to download throws
+    /// <see cref="HttpRequestException"/>: "could not check" must not read as "not signed".</summary>
+    private async Task<ReleaseManifest> FetchSignedAsync(ApiRelease release, CancellationToken ct)
+    {
+        var name = $"{ManifestAsset} of {release.TagName}";
+        if (release.Assets.FirstOrDefault(a => a.Name == ManifestAsset) is not { } manifestAsset)
+            throw new ManifestSignatureException(
+                $"{release.TagName} publishes a signature but not the {ManifestAsset} it signs.");
+
+        var published = await http.GetByteArrayAsync(manifestAsset.BrowserDownloadUrl, ct);
+        var signature = await http.GetStringAsync(
+            release.Assets.First(a => a.Name == SignatureAsset).BrowserDownloadUrl, ct);
+        var status = ReleaseSigning.Check(_policy, published, signature, name, trustedKeys);
+
+        var manifest = ManifestFeed.ParsePublished(published);
+        if (manifest?.Tag != release.TagName)
+            throw new ManifestSignatureException(
+                $"{name} is signed, but it describes {manifest?.Tag ?? "no release"}. Refusing to " +
+                "install anything from it — your installed version still plays.");
+        return manifest with
+        {
+            NotesBody = release.Body,
+            Prerelease = release.Prerelease,
+            SignatureStatus = status,
+        };
     }
 
     /// <summary>The SHA256SUMS file is small — fetch it for checksums when present. Its absence or a

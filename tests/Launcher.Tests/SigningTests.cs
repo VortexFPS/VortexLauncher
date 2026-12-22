@@ -264,8 +264,8 @@ public class MinisignTests
         public void Required_accepts_a_valid_signature() =>
             Assert.Contains("signed by key", Check(ManifestSignaturePolicy.Required, LegacySignature));
 
-        /// <summary>The API fallback synthesizes its manifest client-side, so there is nothing to
-        /// verify. Under Required it has to be refused, or deleting one .minisig from the release
+        /// <summary>For a release without a signed latest.json the API feed synthesizes the manifest
+        /// client-side, so there is nothing to verify. Under Required it has to be refused, or deleting one .minisig from the release
         /// host would push every launcher onto an unsigned path.</summary>
         [Theory]
         [InlineData(ManifestSignaturePolicy.Off, false)]

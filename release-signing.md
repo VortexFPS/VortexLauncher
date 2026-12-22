@@ -129,9 +129,9 @@ Order of operations:
    `VORTEX_LAUNCHER_SIGNATURE_POLICY=required` forces `required` for one run, so the strict path can
    be exercised against a real release without shipping it to anyone.
 5. Once every release the launcher can reach carries a signature, change `ReleaseSigning.DefaultPolicy`
-   to `Required` and ship it. Note what step 5 also does: it drops the GitHub API fallback feed out of
-   the chain, because a manifest the launcher assembled itself out of an API listing has nothing to
-   verify. Read the beta-channel gap below before taking it.
+   to `Required` and ship it. From then on a release without `latest.json.minisig` cannot be installed
+   from any feed, because a manifest the launcher assembled itself out of an API listing has nothing to
+   verify. The beta channel keeps working as long as prereleases are signed too (requirement 2).
 
 `SigningTests.No_release_key_is_provisioned_yet` fails the moment step 2 lands, as a reminder that
 step 3 is now unblocked.
@@ -158,16 +158,15 @@ is needed.
   refuse to go backwards without an explicit rollback action from the player. Not implemented; the
   launcher already keeps N-1 on disk for deliberate rollback, so the two need designing together.
 - **The GitHub API fallback is unsigned by construction.** It builds a manifest client-side from an
-  API listing, so there is no published document to sign. Under `verify-if-present` it stays usable;
-  under `required` it drops out of the feed chain. Anything that must be reachable under `required`
-  needs a real `latest.json` on its release.
-- **The beta channel currently depends on that fallback.** `ChannelFeeds.FeedFor` asks the API feed
-  first for beta, because `/releases/latest/download/` structurally cannot see a prerelease. Under
-  `required` the API feed drops out and beta silently resolves to the newest *stable* release
-  instead. Fixing that needs two things: signed `latest.json` attached to prereleases (requirement 2
-  already asks for it), and a launcher that can fetch a manifest by tag rather than only through the
-  `/releases/latest/` redirect. The second does not exist yet. Until it does, step 5 of the rollout
-  costs the beta channel.
+  API listing, so there is no published document to sign. That now applies only to a release without
+  `latest.json.minisig`. Under `verify-if-present` such a release stays usable; under `required` it is
+  refused and the chain moves on.
+- **The beta channel trusts the listing to say which release is newest.** `ChannelFeeds.FeedFor` asks
+  the API feed first for beta, because `/releases/latest/download/` cannot see a prerelease. When the
+  release it picks publishes `latest.json.minisig`, the launcher reads that release's own signed
+  `latest.json` and refuses it unless the tag inside matches. So a signature covers what gets installed,
+  while the unsigned listing still decides which release is looked at (see Rollback). Under `required`,
+  an unsigned prerelease sends beta to the newest signed *stable* release.
 - **`verify-if-present` accepts a stripped signature.** Deleting `latest.json.minisig` from the host
   reads as "unsigned" and passes. That is inherent to the transition state and is the reason it is a
   transition state.
