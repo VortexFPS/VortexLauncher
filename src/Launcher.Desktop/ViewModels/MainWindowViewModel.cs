@@ -57,6 +57,11 @@ public partial class MainWindowViewModel : ObservableObject
 
     [ObservableProperty] private string _selfUpdateText = "";
 
+    /// <summary>Why the launcher cannot update itself from where it is running, or null. Fixed for
+    /// the life of the process (the location cannot change under a running app), and not dismissable:
+    /// it is the one thing on screen telling the player their launcher will otherwise go stale.</summary>
+    public string? LocationWarning { get; } = InstallLocation.Current;
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RestartForLauncherUpdateCommand))]
     private bool _launcherUpdateReady;
@@ -233,6 +238,14 @@ public partial class MainWindowViewModel : ObservableObject
 
     private async Task RunSelfUpdateAsync()
     {
+        // A translocated macOS app would find, download and fail to apply every update, forever.
+        // The notice says what to do; checking anyway would only add a failure line under it.
+        if (LocationWarning is not null)
+        {
+            SelfUpdateText = "launcher updates paused until it is moved — see the notice above";
+            return;
+        }
+
         var result = await _selfUpdate.CheckAsync(_settings, CancellationToken.None);
         SelfUpdateText = result.Message;
         LauncherUpdateReady = result.State == SelfUpdateState.Ready;
