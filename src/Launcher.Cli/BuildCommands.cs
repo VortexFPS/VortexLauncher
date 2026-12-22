@@ -85,6 +85,10 @@ public static class BuildCommands
                     new { id = build.Id, version = state.Version, layout = state.Layout },
                     $"pinned {build.Id}");
             }
+            catch (InstallInProgressException ex)
+            {
+                return output.Fail("install_in_progress", ex.Message, ExitCodes.Conflict);
+            }
             catch (InvalidOperationException ex)
             {
                 return output.Fail("build_incomplete", ex.Message, ExitCodes.Error);
@@ -129,6 +133,20 @@ public static class BuildCommands
                 return output.Ok(new { would_remove = doomed },
                     doomed.Count == 0 ? "nothing to remove" : "would remove " + string.Join(", ", doomed));
             }
+
+            // Under the install lock: an install beside this could be moving a build into versions/
+            // or flipping current.json, and the protected id has to be read after it is done.
+            InstallLock installLock;
+            try
+            {
+                installLock = InstallLock.Acquire(paths);
+            }
+            catch (InstallInProgressException ex)
+            {
+                return output.Fail("install_in_progress", ex.Message, ExitCodes.Conflict);
+            }
+            using var _ = installLock;
+            current = new InstallService(paths, new NullDownloader(), store).LoadCurrent();
 
             // Gc protects by id. Passing the version protected a release build by coincidence, since
             // the two strings are equal there, and protected no source build at all - the pinned one

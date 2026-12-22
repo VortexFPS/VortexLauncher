@@ -1,0 +1,100 @@
+name: nightly-install
+
+# What a new player's first launch does, against the REAL game feed, on all three platforms: resolve the
+# newest installable build, download it, verify it, extract it, and end up with a game binary on disk.
+#
+# Everything else in this repo tests the install path with the network stubbed. That cannot catch the
+# failures that actually strand a new player, all of which live outside this repo:
+#
+#   - the feed resolving to something with nothing to install (an engine-* template release newer than
+#     the newest game build, or a build whose job failed for one OS);
+#   - a release whose published checksum does not match its bytes;
+#   - an archive whose layout the launcher no longer understands (a renamed root dir or binary);
+#   - the macOS ditto extraction path, which no other job has ever run on a Mac.
+#
+# It is the beta channel because that is the launcher's default and every game build so far is a
+# prerelease. Nightly and not per-push because it moves ~1.5 GB per platform and depends on the game
+# repo, not on the commit under test. A red run means "a new player on this OS cannot install the game
+# right now", which is worth knowing before the website sends anyone to the download button.
+
+on:
+  schedule:
+    # 04:41 UTC: away from the top of the hour, and after nightly-e2e's slot.
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  first-install:
+    strategy:
+      # One OS failing says nothing about the others; see all three.
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            binary: '(VortexArena|XonoticGodot)\.exe$'
+          - os: ubuntu-latest
+            binary: '(VortexArena|XonoticGodot)\.x86_64$'
+          - os: macos-latest
+            binary: '(VortexArena|XonoticGodot)\.app/Contents/MacOS/'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        # bash on all three, with pipefail, so `vortex` failing cannot hide behind jq succeeding.
+        shell: bash
+    # VORTEX_GITHUB_TOKEN, on the two steps that run `vortex` and nowhere else: hosted runners share
+    # their egress IPs with everybody else's jobs, so the unauthenticated 60/hour API budget a player
+    # gets to themselves is often already spent here. The token is read only for the api.github.com
+    # listing (GitHubApiFeed.TokenVariable), never sent to download URLs. Scoped per step so the build
+    # step, which runs MSBuild over the checkout, never sees it.
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish the vortex CLI
+        run: dotnet publish src/Launcher.Cli -c Release -o "$RUNNER_TEMP/cli" --nologo
+
+      - name: Install the game the way a new player's launcher does
+        env:
+          VORTEX_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          DATA_ROOT="$RUNNER_TEMP/data"
+          echo "DATA_ROOT=$DATA_ROOT" >> "$GITHUB_ENV"
+          # stderr carries progress; stdout is the one JSON document.
+          dotnet "$RUNNER_TEMP/cli/vortex.dll" install --channel beta --json --data-root "$DATA_ROOT" \
+            | tee "$RUNNER_TEMP/install.json"
+          jq -e '.ok' "$RUNNER_TEMP/install.json" > /dev/null
+          echo "installed $(jq -r '.data.version + " (" + .data.layout + ")"' "$RUNNER_TEMP/install.json")" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The game binary is where the launcher will look for it
+        run: |
+          dir=$(jq -r '.data.dir' "$RUNNER_TEMP/install.json")
+          echo "game dir: $dir"
+          if ! find "$dir" -type f | grep -Eq '${{ matrix.binary }}'; then
+            echo "::error::no game binary matching ${{ matrix.binary }} under $dir"
+            find "$dir" -maxdepth 3 | head -50
+            exit 1
+          fi
+
+      - name: A second check finds nothing to do
+        env:
+          VORTEX_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          dotnet "$RUNNER_TEMP/cli/vortex.dll" update --check --channel beta --json --data-root "$DATA_ROOT" \
+            | tee "$RUNNER_TEMP/update.json"
+          jq -e '.ok and (.data.update_available == false)' "$RUNNER_TEMP/update.json" > /dev/null
+
+      - name: Staging is left empty
+        run: |
+          leftovers=$(find "$DATA_ROOT/game/staging" -mindepth 1 | head -20)
+          if [ -n "$leftovers" ]; then
+            echo "::error::staging was not cleaned up after a successful install"
+            echo "$leftovers"
+            exit 1
+          fi

@@ -84,38 +84,92 @@ public sealed class ManifestFeed(HttpClient http, ManifestSignaturePolicy? polic
 /// document for anyone to have signed, so this feed can never be signature-checked. That is fine
 /// while the policy is verify-if-present and fatal once it is required; see
 /// <see cref="ReleaseSigning.EnsureUnsignedFeedAllowed"/>.</summary>
-public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePolicy? policy = null)
+public sealed partial class GitHubApiFeed(
+    HttpClient http, ManifestSignaturePolicy? policy = null, string? platformKey = null)
     : IReleaseFeed
 {
     private readonly ManifestSignaturePolicy _policy = policy ?? ReleaseSigning.ResolvePolicy();
 
+    /// <summary>The platform a release has to be installable on to be returned. Defaults to this
+    /// machine's, which is what every caller installing for itself wants.</summary>
+    private readonly string _platformKey = platformKey ?? PlatformKey.Current;
+
+    /// <summary>Optional token for the API listing, read from this environment variable. Unset for
+    /// players: 60 unauthenticated requests an hour per IP is plenty for one launcher. It exists for
+    /// CI runners, whose IPs are shared with everybody else's jobs and routinely exhaust that budget.
+    /// Sent only to api.github.com, never to download URLs.</summary>
+    public const string TokenVariable = "VORTEX_GITHUB_TOKEN";
+
     public string Name => "GitHub Releases API (fallback)";
 
+    /// <summary>The newest game build that is actually installable on this platform, not merely the
+    /// newest release.
+    ///
+    /// The game repo publishes more than game builds: <c>engine-*</c> releases carry Godot export
+    /// templates and no game at all, and a build whose job failed for one OS has nothing for it.
+    /// Taking the first non-draft release, as this did, handed a brand-new player "has no
+    /// downloadable package" whenever an engine release was the newest thing on the repo — on the
+    /// default (beta) channel, where this feed is asked first. Walking back to the newest build
+    /// that has a verifiable package for this platform is what the player wanted.</summary>
     public async Task<ReleaseManifest?> FetchLatestAsync(CancellationToken ct)
     {
         ReleaseSigning.EnsureUnsignedFeedAllowed(_policy, Name);
 
-        var json = await http.GetStringAsync(LauncherConfig.ReleasesApiUrl, ct);
-        var release = PickLatest(json);
-        if (release is null)
-            return null;
+        using var req = new HttpRequestMessage(HttpMethod.Get, LauncherConfig.ReleasesApiUrl);
+        if (Environment.GetEnvironmentVariable(TokenVariable) is { Length: > 0 } token)
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var resp = await http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(ct);
 
-        // The SHA256SUMS file is small — fetch it for checksums when present.
-        var sums = new Dictionary<string, string>();
-        var sumsAsset = release.Assets.FirstOrDefault(a =>
-            a.Name.StartsWith("SHA256SUMS-", StringComparison.Ordinal));
-        if (sumsAsset is not null)
+        foreach (var release in Candidates(json))
         {
-            try { sums = ChecksumFile.Parse(await http.GetStringAsync(sumsAsset.BrowserDownloadUrl, ct)); }
-            catch (HttpRequestException) { /* digests below still cover us */ }
+            // Cheap filter first: only fetch SHA256SUMS for a release that has a zip for this platform.
+            if (!release.Assets.Any(a => IsUploaded(a)
+                    && PlatformKey.TryParseZipName(a.Name, VersionOf(release), out var key, out _, out _)
+                    && key == _platformKey))
+                continue;
+
+            var manifest = Synthesize(release, await FetchSumsAsync(release, ct));
+            if (manifest.IsInstallableOn(_platformKey))
+                return manifest;
         }
-        return Synthesize(release, sums);
+        return null;
     }
 
-    /// <summary>Newest non-draft release from a /releases listing (prereleases included).</summary>
-    public static ApiRelease? PickLatest(string releasesJson) =>
-        JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions)?
-            .FirstOrDefault(r => !r.Draft);
+    /// <summary>The SHA256SUMS file is small — fetch it for checksums when present. Its absence or a
+    /// failed fetch is not fatal: GitHub's per-asset digests still cover the files.</summary>
+    private async Task<Dictionary<string, string>> FetchSumsAsync(ApiRelease release, CancellationToken ct)
+    {
+        var sumsAsset = release.Assets.FirstOrDefault(a =>
+            IsUploaded(a) && a.Name.StartsWith("SHA256SUMS-", StringComparison.Ordinal));
+        if (sumsAsset is null)
+            return new Dictionary<string, string>();
+        try { return ChecksumFile.Parse(await http.GetStringAsync(sumsAsset.BrowserDownloadUrl, ct)); }
+        catch (HttpRequestException) { return new Dictionary<string, string>(); }
+    }
+
+    /// <summary>Game builds from a /releases listing, newest first: not drafts, and tagged
+    /// <c>v&lt;digit&gt;</c>. The tag rule is the game repo's convention (v0.1.1-alpha) and the one the
+    /// website's build badge uses too; it is what keeps <c>engine-*</c> template releases out.
+    /// Prereleases are included — every game build so far is one.</summary>
+    public static IReadOnlyList<ApiRelease> Candidates(string releasesJson) =>
+        (JsonSerializer.Deserialize<List<ApiRelease>>(releasesJson, ReleaseManifest.JsonOptions) ?? [])
+            .Where(r => !r.Draft && GameBuildTag().IsMatch(r.TagName))
+            .ToList();
+
+    /// <summary>The newest game build in a /releases listing, installable or not.</summary>
+    public static ApiRelease? PickLatest(string releasesJson) => Candidates(releasesJson).FirstOrDefault();
+
+    /// <summary>GitHub lists an asset while it is still uploading (<c>state: "starter"</c>), with its
+    /// final name and a size that is not the final one. A release seen mid-publish must not be
+    /// installed from. An absent state is treated as uploaded, which is what older payloads mean.</summary>
+    private static bool IsUploaded(ApiAsset a) => a.State is null or "uploaded";
+
+    private static string VersionOf(ApiRelease release) => release.TagName.TrimStart('v');
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^v\d")]
+    private static partial System.Text.RegularExpressions.Regex GameBuildTag();
 
     /// <summary>Build a manifest from bare release assets. Checksum precedence: SHA256SUMS entry,
     /// then the GitHub asset digest. A file with NO checksum from either source is dropped —
@@ -131,6 +185,8 @@ public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePoli
 
         foreach (var a in release.Assets)
         {
+            if (!IsUploaded(a))
+                continue;
             var sha = sums.TryGetValue(a.Name, out var s) ? s
                 : a.Digest?.StartsWith("sha256:", StringComparison.Ordinal) == true
                     ? a.Digest["sha256:".Length..].ToLowerInvariant()
@@ -181,7 +237,8 @@ public sealed partial class GitHubApiFeed(HttpClient http, ManifestSignaturePoli
         [property: JsonPropertyName("name")] string Name,
         [property: JsonPropertyName("size")] long Size,
         [property: JsonPropertyName("browser_download_url")] string BrowserDownloadUrl,
-        [property: JsonPropertyName("digest")] string? Digest);
+        [property: JsonPropertyName("digest")] string? Digest,
+        [property: JsonPropertyName("state")] string? State = null);
 }
 
 /// <summary>Manifest first, API fallback. Network failure → null + a reason the UI can show;

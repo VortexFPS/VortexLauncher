@@ -53,8 +53,7 @@ public static class UpdateAvailability
         if (manifest.Prerelease && !ReleaseChannels.IsBeta(channel))
             return new UpdateVerdict(UpdateStatus.PrereleaseNeedsBetaChannel, manifest, detail);
 
-        var plat = manifest.PlatformFor(platformKey);
-        if (plat is null || (plat.Bundle is null && plat.Core is null))
+        if (!manifest.IsInstallableOn(platformKey))
             return new UpdateVerdict(UpdateStatus.NoPackageForPlatform, manifest, detail);
 
         if (installed is null)
