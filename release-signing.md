@@ -1,12 +1,14 @@
 # Release signing: what the game repo's release job must produce
 
-The launcher verifies a minisign signature over `latest.json`. Nothing signs it yet. This document
+The launcher verifies a minisign signature over `latest.json` and carries the key to check it with.
+The game's release job can sign, but signing is not turned on yet. This document
 is the contract the signing side has to meet, written from the verifying side so the game repo can
 implement it without reading C#.
 
 Verifying side (this repo, done): `src/Launcher.Core/Signing/`, wired into `ManifestFeed` in
 `src/Launcher.Core/ReleaseFeeds.cs`.
-Signing side (game repo, not done): `release.yml`, beside the step that runs `tools/make-manifest.py`.
+Signing side (game repo, written but switched off): `release.yml` signs when the Actions secret
+`MINISIGN_SECRET_KEY` exists. The game repo's `docs/RELEASING.md` has the steps.
 
 Background: ADR-0015 cut list, "Manifest signing (minisign over `latest.json`)".
 
@@ -32,18 +34,13 @@ path has a deeper problem: see "Known gaps" below.
 
 1. **One keypair, generated once.**
 
-   ```
-   minisign -G -W -p vortex-release.pub -s vortex-release.key
-   ```
+   Done on 2026-12-22: key id `B11A4E114519F464`. Its source is one long random password in Bitwarden,
+   and `tools/release-signing-key.py` in the game repo works out both halves from it, so the secret
+   half never has to be kept in a file. The secret half goes in the game repo's Actions secrets
+   (`MINISIGN_SECRET_KEY`), without a passphrase, and is never committed.
 
-   `-W` leaves the secret key unencrypted, so the release job needs no interactive passphrase; the
-   secret-key file is then itself the secret. Store its contents in the game repo's Actions secrets
-   (`MINISIGN_SECRET_KEY`), write it to disk inside the job, and never commit it. If you prefer a
-   passphrase, keep it in a second secret and feed it to `minisign` on stdin.
-
-   Publish `vortex-release.pub` somewhere a human can check it against the launcher (the game repo's
-   README is enough). Send its base64 line to this repo; it goes in
-   `ReleaseSigning.TrustedKeyLines`.
+   The public line is in `ReleaseSigning.TrustedKeyLines`. When signing is turned on, the game repo
+   also commits it as `tools/release-signing.pub`, where anyone can compare the two.
 
 2. **Sign `latest.json` on every release, including prereleases.** The stable channel reads
    `latest.json` through the `/releases/latest/download/` redirect, which skips prereleases, but the
@@ -118,8 +115,8 @@ tolerates is a release with no signature at all.
 
 Order of operations:
 
-1. Generate the keypair (requirement 1).
-2. Add the public key line to `ReleaseSigning.TrustedKeyLines` in this repo and ship a launcher
+1. Generate the keypair (requirement 1). **Done.**
+2. **Done in the launcher release that first contains this line.** Add the public key line to `ReleaseSigning.TrustedKeyLines` in this repo and ship a launcher
    release. **Before the release job starts signing**, not after: a signature from a key the fleet
    does not have is "signed by an unknown key", which fails closed for everybody.
 3. Turn on signing in the release job (requirements 2-6). Cut a release. Existing launchers keep
@@ -133,8 +130,7 @@ Order of operations:
    from any feed, because a manifest the launcher assembled itself out of an API listing has nothing to
    verify. The beta channel keeps working as long as prereleases are signed too (requirement 2).
 
-`SigningTests.No_release_key_is_provisioned_yet` fails the moment step 2 lands, as a reminder that
-step 3 is now unblocked.
+Step 3 comes next, once that launcher release has reached players.
 
 ## Key rotation
 

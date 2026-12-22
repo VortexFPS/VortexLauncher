@@ -573,6 +573,7 @@ vpk pack --packId VortexLauncher --packVersion <ver> --packDir pub --mainExe Vor
   tables, block quotes or inline HTML.
 - Manifest signing (minisign) is the gate before this becomes the default install path — ADR-0015 cut
   list. Half done: the launcher verifies a signature over `latest.json` when a release carries one
-  (`src/Launcher.Core/Signing/`), and refuses the release if that check fails. Nothing signs yet, so the
-  policy is verify-if-present and no release key is provisioned. `release-signing.md` has the
+  (`src/Launcher.Core/Signing/`), and refuses the release if that check fails. The launcher
+  carries the release key, but the game's releases are not signed yet, so the policy is
+  verify-if-present. `release-signing.md` has the
   requirements for the game repo's release job and the order the two sides have to change in.

@@ -55,10 +55,8 @@ public static class ReleaseSigning
     /// <summary>THE place the release public keys live.
     ///
     /// Each entry is the base64 line from a minisign .pub file (the line after "untrusted comment:").
-    /// The list is empty because the game repo has not generated a release key yet — the launcher
-    /// therefore accepts unsigned releases today under <see cref="DefaultPolicy"/>, which is exactly
-    /// the current situation, and hard-fails any release that shows up signed by a key it does not
-    /// know. Adding the real key here is a one-line change.
+    /// The game's releases are not signed yet, so the launcher still accepts an unsigned one under
+    /// <see cref="DefaultPolicy"/>. It refuses a release signed by a key that is not listed here.
     ///
     /// <b>Rotation.</b> A hardcoded key with no rotation plan is a future outage, so: this is a
     /// LIST, and trusting two keys at once is how a key gets replaced. The order is not negotiable —
@@ -77,8 +75,9 @@ public static class ReleaseSigning
     /// one, which is worth knowing before it is needed (release-signing.md spells out the limits).</summary>
     private static readonly string[] TrustedKeyLines =
     [
-        // shape, deliberately truncated so it cannot be uncommented into a live key:
-        //   "RWQf6LRCGA9i53ml…"  — the one base64 line out of vortex-release.pub
+        // Key id B11A4E114519F464, made 2026-12-22. The secret half is
+        // worked out from a password in Bitwarden by the game repo's tools/release-signing-key.py.
+        "RWRk9BlFEU4asS7vnNhpeM1/FeL7mbYOqjSGwqsCE1+7EFKP5jHJgDgU",
     ];
 
     /// <summary>Parsed form of <see cref="TrustedKeyLines"/>. A malformed line throws here, on first
