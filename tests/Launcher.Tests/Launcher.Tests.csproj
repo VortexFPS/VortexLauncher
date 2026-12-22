@@ -19,7 +19,7 @@
          The parser lives here and only here: Launcher.Core and Launcher.Protocol are BCL-only by
          rule, which ArchitectureTests enforces, and the contract test is the one thing that needs to
          read the contract as data rather than implement it. -->
-    <PackageReference Include="YamlDotNet" Version="16.1.3" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Launcher.Core\Launcher.Core.csproj" />

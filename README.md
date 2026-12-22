@@ -474,7 +474,7 @@ Debug-only CI was not compiling the configuration the artifacts are cut from.
 | `vortex-<ver>-{win-x64.zip,linux-x64.tar.gz,osx-arm64.tar.gz}` | all three | no |
 | `SHA256SUMS` | — | — |
 
-Three things about that table are worth the words:
+Four things about that table are worth the words:
 
 **Only Windows gets a Velopack package,** and the reason is icon assets, not effort. `vpk pack`
 wants an AppImage icon on Linux and an `.icns` on macOS, and the only image in this repo is
@@ -483,6 +483,10 @@ Windows — `UpdateManager.IsInstalled` is false for anything not Velopack-insta
 is honest about what it is, where a package would advertise an update path it does not have.
 Producing real icon assets is the prerequisite for changing this; macOS additionally has no signing
 identity and no Mac in CI.
+
+**A release can go out without macOS.** GitHub sometimes has no Mac free and cancels that job. Windows and
+Linux are then published anyway, and the notes say the macOS download is missing. Choose **Re-run failed
+jobs** on the run to add it later. A missing Windows or Linux file still stops the release.
 
 **Nothing renames vpk's output.** `releases.win.json` is the index `GithubSource` reads and it
 names the `.nupkg` by filename; `assets.win.json` names the installer and the portable zip. Renaming
