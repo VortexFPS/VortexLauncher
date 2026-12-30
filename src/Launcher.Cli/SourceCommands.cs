@@ -154,10 +154,14 @@ public static class SourceCommands
 
     private static Command Status(Option<bool> jsonOption, Option<string?> rootOption)
     {
-        var name = new Argument<string>("name");
+        // Optional: with no name this reports the BOX's prerequisites. "Can this machine build
+        // anything?" is the first question a new operator has, and requiring a configured source to
+        // answer it meant finishing the setup to find out whether the setup was possible.
+        var name = new Argument<string>("name") { Arity = ArgumentArity.ZeroOrOne };
 
         var command = new Command("status",
-            "report whether this box can build a source, and against which engine");
+            "report whether this box can build a source, and against which engine; " +
+            "with no name, report only the box-level prerequisites");
         command.Arguments.Add(name);
 
         command.SetAction(parse =>
@@ -166,10 +170,14 @@ public static class SourceCommands
             var paths = new LauncherPaths(parse.GetValue(rootOption));
             var store = new SourceStore(paths);
 
-            var spec = store.Get(parse.GetValue(name)!);
+            var wanted = parse.GetValue(name);
+            if (string.IsNullOrEmpty(wanted))
+                return BoxStatus(output, store);
+
+            var spec = store.Get(wanted);
             if (spec is null)
                 return output.Fail("source_not_found",
-                    $"no source '{parse.GetValue(name)}'; `vortex source list` shows what is configured",
+                    $"no source '{wanted}'; `vortex source list` shows what is configured",
                     ExitCodes.NotFound);
 
             // Streamed for the same reason `build` streams: the vx doctor pass inside Inspect builds
@@ -282,6 +290,63 @@ public static class SourceCommands
         });
 
         return command;
+    }
+
+    /// <summary>`vortex source status` with no name: what this MACHINE can do, before any source is
+    /// configured.
+    ///
+    /// <para>Reports only the box-level tools. It deliberately says nothing about the Godot editor:
+    /// that is pinned per-checkout in the game repo's tools/godot.lock.json and installed by that
+    /// checkout's own `vx setup`, so there is no machine-wide answer, and claiming one would send an
+    /// operator to install an engine the next checkout might not want.</para></summary>
+    private static int BoxStatus(Output output, SourceStore store)
+    {
+        var tools = SourceProvider.InspectTools();
+        var configured = store.List().ToList();
+        var ready = tools.All(t => t.Ok);
+
+        if (output.IsJson)
+        {
+            output.Ok(new
+            {
+                scope = "box",
+                platform = PlatformKey.Current,
+                default_preset = SourceProvider.DefaultPreset(),
+                tools = tools.Select(t => new { t.Name, ok = t.Ok, path = t.Path, t.Problem }),
+                sources = configured.Select(s => s.Name),
+                ready,
+                problems = tools.Where(t => !t.Ok).Select(t => t.Problem!),
+            });
+            return ready ? ExitCodes.Ok : ExitCodes.NotInstalled;
+        }
+
+        output.Line($"this box: {PlatformKey.Current}, default preset {SourceProvider.DefaultPreset()}");
+        foreach (var tool in tools)
+            output.Line($"  {tool.Name,-10} {(tool.Ok ? tool.Path : "MISSING (see below)")}");
+
+        output.Line(configured.Count == 0
+            ? "  sources    none configured yet"
+            : $"  sources    {string.Join(", ", configured.Select(s => s.Name))}");
+
+        if (!ready)
+        {
+            output.Line("");
+            output.Line("not ready — install these, then re-run:");
+            foreach (var tool in tools.Where(t => !t.Ok))
+                output.Line("  - " + tool.Problem!.Replace("\n", "\n    "));
+            return ExitCodes.NotInstalled;
+        }
+
+        // The editor is named here rather than checked, because it is a per-checkout fact. Saying so is
+        // the difference between an operator who runs `vx setup` once and one who installs Godot by hand
+        // at the wrong version and then has to work out why the build refuses it.
+        output.Line("");
+        output.Line(configured.Count == 0
+            ? "ready. Next: `vortex source set <name> --repo <url> --ref <ref>`, then `vortex source status <name>`."
+            : "ready. `vortex source status <name>` checks one source's engine pin and checkout.");
+        output.Line("The Godot editor is not checked here: it is pinned per checkout and installed by " +
+                    "the game repo's own `vx setup`, into that checkout's .godot-bin/.");
+        return ExitCodes.Ok;
     }
 
     private static Command Build(Option<bool> jsonOption, Option<string?> rootOption)

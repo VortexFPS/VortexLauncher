@@ -409,14 +409,18 @@ public static class RunnerCommands
 
     private static Command NewToken(Option<bool> jsonOption, Option<string?> rootOption)
     {
+        var tokenFile = TokenFileOption();
+
         var command = new Command("new-token",
             "mint a new control plane token, invalidating the current one");
+        command.Options.Add(tokenFile);
 
         command.SetAction(parse =>
         {
             var output = new Output(parse.GetValue(jsonOption));
             var paths = new LauncherPaths(parse.GetValue(rootOption));
             var configStore = new RunnerConfigStore(paths);
+            var file = parse.GetValue(tokenFile);
 
             var previous = configStore.Load().WebToken?.Prefix;
             var token = configStore.IssueWebToken();
@@ -424,9 +428,19 @@ public static class RunnerCommands
             // No overlap window, unlike a Conductor API key. There is exactly one of these per box and
             // one operator holding it, so "both work for an hour" buys nothing and leaves a live
             // credential the operator believes they have already replaced.
-            return output.Ok(new { web_token = token, replaced_prefix = previous },
+            //
+            // With --token-file the JSON carries the PATH and not the token, for the same reason the
+            // human output stops carrying it: a caller that asked for the secret to stay off the
+            // terminal has not agreed to it landing in a captured stdout instead.
+            return output.Ok(
+                new
+                {
+                    web_token = file is null ? token : null,
+                    replaced_prefix = previous,
+                    token_file = file is null ? null : Path.GetFullPath(file),
+                },
                 $"""
-                 {TokenBanner(token)}
+                 {DeliverToken(token, file)}
 
                  {(previous is null
                      ? "This runner had no token; the panel was rejecting every request."
@@ -441,7 +455,7 @@ public static class RunnerCommands
 
     /// <summary>The one place the token is ever rendered. Loud on purpose: this is the only moment it
     /// exists outside the operator's clipboard, because only its hash is stored.</summary>
-    private static string TokenBanner(string token) =>
+    internal static string TokenBanner(string token) =>
         $"""
          control plane token: {token}
 
@@ -449,16 +463,70 @@ public static class RunnerCommands
          !! `vortex runner new-token` to mint another; there is no way to recover this one.
          """;
 
+    /// <summary>The `--token-file` option, defined once so the three verbs that can mint a token cannot
+    /// come to disagree about what it is called.</summary>
+    internal static Option<string?> TokenFileOption() => new("--token-file")
+    {
+        Description = "write the token to this file (owner-only) instead of printing it",
+    };
+
+    /// <summary>Hand a freshly minted token to the operator: to a file when they named one, otherwise
+    /// to the terminal.
+    ///
+    /// <para>Printing stays the DEFAULT, because it is right for a human at a prompt, and it already
+    /// goes to stderr so redirecting the unit into a file never captured the credential. It is the wrong
+    /// default everywhere else: scrollback outlives the session, CI captures stderr, a recorded terminal
+    /// is a recorded credential, and a transcript is forever. `--token-file` is for those.</para>
+    ///
+    /// <para>Written through <see cref="FileStreamOptions.UnixCreateMode"/> rather than created and then
+    /// chmod'ed, because a token that existed world-readable for even a millisecond has been
+    /// world-readable. On Windows that mode is ignored and the file inherits the directory's ACL, so the
+    /// message says so instead of implying a protection that is not there.</para></summary>
+    internal static string DeliverToken(string token, string? tokenFile)
+    {
+        if (tokenFile is null)
+            return TokenBanner(token);
+
+        var full = Path.GetFullPath(tokenFile);
+        if (Path.GetDirectoryName(full) is { Length: > 0 } dir)
+            Directory.CreateDirectory(dir);
+
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+        // Guarded rather than set unconditionally: the setter throws on Windows, where the concept does
+        // not exist. The Windows path is covered by the message below telling the operator the file
+        // inherits the directory's ACL, which is the truth rather than a mode we did not apply.
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+        using (var stream = new FileStream(full, options))
+        using (var writer = new StreamWriter(stream))
+            writer.WriteLine(token);
+
+        return $"""
+                control plane token written to {full}
+                {(OperatingSystem.IsWindows()
+                    ? "It inherits that directory's permissions — put it somewhere already private."
+                    : "Mode 0600, owner only.")}
+
+                !! That file is now the only copy. Move it into a password manager and delete it;
+                !! `vortex runner new-token` is the only way to get another.
+                """;
+    }
+
     private static Command InstallService(Option<bool> jsonOption, Option<string?> rootOption)
     {
+        var tokenFile = TokenFileOption();
+
         var command = new Command("install-service",
             "print the service definition for this platform");
+        command.Options.Add(tokenFile);
 
         command.SetAction(parse =>
         {
             var output = new Output(parse.GetValue(jsonOption));
             var paths = new LauncherPaths(parse.GetValue(rootOption));
             var exe = Environment.ProcessPath ?? "vortex";
+            var file = parse.GetValue(tokenFile);
 
             // A box being set up as a service is the first moment there is an operator present to hand
             // a credential to, which is why the token is minted here rather than on first boot of the
@@ -475,6 +543,10 @@ public static class RunnerCommands
 
                 [Service]
                 Type=simple
+                # Without User=, systemd runs this as root — and so every game server the runner
+                # spawns, writing root-owned files into a data root that belongs to this account. The
+                # default data root is per-user, so the runner must be the user whose root it is.
+                User={Environment.UserName}
                 ExecStart={exe} runner run --data-root {paths.Root}
                 Restart=always
                 RestartSec=5
@@ -490,15 +562,22 @@ public static class RunnerCommands
                 """;
 
             if (output.IsJson)
-                return output.Ok(new { systemd = unit, windows, web_token = token });
+                return output.Ok(new
+                {
+                    systemd = unit,
+                    windows,
+                    web_token = file is null ? token : null,
+                    token_file = file is null || token is null ? null : Path.GetFullPath(file),
+                });
 
             output.Line(OperatingSystem.IsWindows() ? windows : unit);
 
             // The banner goes to stderr, where Output.Progress puts it, so that
             // `vortex runner install-service > vortex.service` writes a unit file and not a unit file
-            // with a live credential in it. It is still on the operator's terminal either way.
+            // with a live credential in it. It is still on the operator's terminal unless --token-file
+            // moved it, which is what that flag is for.
             if (token is not null)
-                output.Progress(Environment.NewLine + TokenBanner(token));
+                output.Progress(Environment.NewLine + DeliverToken(token, file));
 
             return ExitCodes.Ok;
         });

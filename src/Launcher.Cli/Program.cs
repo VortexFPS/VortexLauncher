@@ -28,5 +28,7 @@ BuildCommands.Register(root, json, dataRoot);
 SourceCommands.Register(root, json, dataRoot);
 ServerCommands.Register(root, json, dataRoot);
 RunnerCommands.Register(root, json, dataRoot);
+WebCommands.Register(root, json, dataRoot);
+HostCommands.Register(root, json, dataRoot);
 
 return await root.Parse(args).InvokeAsync();

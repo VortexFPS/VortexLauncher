@@ -10,10 +10,48 @@ namespace Launcher.Protocol;
 /// layout from <see cref="DefaultDataRoot"/> so there is still exactly one definition.</summary>
 public static class RunnerLayout
 {
-    /// <summary>Per-user data root when `--data-root` does not override it.</summary>
-    public static string DefaultDataRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "VortexArena", "Launcher");
+    /// <summary>Per-user data root when `--data-root` does not override it.
+    ///
+    /// <para><b>The fallback is load-bearing on Linux.</b> `GetFolderPath(LocalApplicationData)` returns
+    /// an EMPTY STRING on Unix when <c>XDG_DATA_HOME</c> is unset and <c>~/.local/share</c> does not
+    /// exist yet — .NET resolves that folder but will not create it. Path.Combine then yields the
+    /// RELATIVE path "VortexArena/Launcher", and a relative data root is worse than a wrong one: the
+    /// runner and the control plane resolve it against their own working directories, so they read two
+    /// different runner.json files and every request 401s with nothing to point at. Measured on a fresh
+    /// Ubuntu 24.04 guest with HOME set and the directory absent, which is what any new server host
+    /// looks like.</para>
+    ///
+    /// <para>So: take the platform answer when it gives one, then XDG, then ~/.local/share by hand.
+    /// The result is asserted absolute rather than trusted, because the failure this exists to prevent
+    /// is silent.</para></summary>
+    public static string DefaultDataRoot
+    {
+        get
+        {
+            var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            if (string.IsNullOrEmpty(baseDir) && !OperatingSystem.IsWindows())
+            {
+                baseDir = Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } xdg
+                    ? xdg
+                    : Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home
+                        ? Path.Combine(home, ".local", "share")
+                        : "";
+            }
+
+            if (string.IsNullOrEmpty(baseDir))
+                throw new InvalidOperationException(
+                    "cannot determine a data root: neither the platform's local-application-data " +
+                    "folder, XDG_DATA_HOME nor HOME is set. Pass --data-root explicitly.");
+
+            var root = Path.Combine(baseDir, "VortexArena", "Launcher");
+            return Path.IsPathRooted(root)
+                ? root
+                : throw new InvalidOperationException(
+                    $"resolved a relative data root '{root}', which the runner and the control plane " +
+                    "would resolve differently. Pass --data-root explicitly.");
+        }
+    }
 
     /// <summary>runner.json: written by the runner, read by the control plane for the token hash.</summary>
     public static string RunnerConfigPath(string dataRoot) =>

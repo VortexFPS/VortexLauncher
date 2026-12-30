@@ -4,8 +4,8 @@
 **Scope:** the state of `VortexFPS/VortexLauncher` and `VortexFPS/Conductor`, and everything still open.
 
 Everything the old version of this file scheduled as phases 0 through 5 exists. A0 through A9 landed in
-two commits on the launcher's `feature/a0-a2-restructure`; C0 through C7 are the whole of Conductor's
-two-commit history. Both solutions build on net8.0 with no warnings. The A-series and C-series
+two commits on the launcher's `feature/a0-a2-restructure`, since merged to `main`; C0 through C7 are the
+whole of Conductor's two-commit history. Both solutions build on net8.0 with no warnings. The A-series and C-series
 identifiers are retired, and open work uses the EXT/LNCH/COND/TEST/DOCS scheme in the second half of
 this document.
 
@@ -27,10 +27,17 @@ the paragraph above.
 `launcher-host-agent-plan.md` and `conductor-master-orchestrator-plan.md` are still the place to find
 out *why* a thing is shaped the way it is. This file is for what state it is in.
 
-One thing to know before reading anything else: the launcher's entire build sits on
-`feature/a0-a2-restructure`, two commits ahead of `main` and unmerged. Clone `main` and you get the
-original single Avalonia project with three test files, which is also what `ci.yml` is building on every
-push to `main`.
+**Corrected 2026-08-06: this is all on `main` now.** The paragraph that stood here said the launcher's
+entire build sat on `feature/a0-a2-restructure`, two commits ahead of `main` and unmerged, and that
+cloning `main` got you the original single Avalonia project with three test files. That branch no longer
+exists; `src/Launcher.Cli`, `src/Launcher.Core`, `src/Launcher.Protocol`, `src/Launcher.WebServer` and
+`src/Launcher.Desktop` are all tracked on `main`, and `ci.yml` builds them.
+
+It is corrected in place rather than deleted because of how it was wrong. A reader — human or
+otherwise — takes "clone `main` and the feature is not there" as a fact about the repository and plans
+around it, and the claim was load-bearing enough to be the first thing this document said. It was read
+as current three weeks after it stopped being true. **A statement about branch state has a shelf life;
+check it against `git` before repeating it, including this one.**
 
 ---
 

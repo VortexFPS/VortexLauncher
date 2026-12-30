@@ -309,16 +309,17 @@ public sealed partial record GodotEditor
 
         throw new SourceBuildException(SourceFailure.EditorMissing,
             "no Godot editor found, and a source build needs one to drive the export.\n" +
-            "  The export TEMPLATE that ships inside the game is fetched from the checkout's own pin " +
-            "and verified against it. The EDITOR is a separate program that runs the export, it is not " +
-            "published by this project, and it has to come from this box.\n" +
-            "  Install the mono/.NET build of the Godot version the checkout pins from " +
+            "  `vortex source build` normally installs it for you, by running the checkout's own " +
+            "`vx setup --profile launcher`: that reads the version and channel this ref pins in " +
+            "tools/godot.lock.json, verifies the download's sha256, and unpacks into the checkout's " +
+            ".godot-bin/, which this resolver looks in ahead of PATH. Reaching this message means that " +
+            "did not happen — usually a ref predating ./vx, or a vx that could not start.\n" +
+            "  Run it by hand from inside the checkout: `./vx setup --profile launcher`. That is the option " +
+            "which gets the version right by construction rather than by the check below.\n" +
+            "  Failing that, install the mono/.NET build of the version the checkout pins from " +
             "https://godotengine.org/download (`vortex source status <name>` prints which version), " +
-            "then either put it on PATH as `godot`, set $VORTEX_GODOT, or record it with " +
+            "then put it on PATH as `godot`, set $VORTEX_GODOT, or record it with " +
             "`vortex source set <name> --godot <path>`.\n" +
-            "  A checkout carrying ./vx can also install its own pinned editor into .godot-bin/ with " +
-            "`./vx setup --profile dev`, which this resolver looks in ahead of PATH — that is the one " +
-            "option which gets the version right by construction rather than by the check below.\n" +
             "  On Windows use the _console build: the plain one detaches from the terminal and the " +
             "build output goes nowhere.");
     }
