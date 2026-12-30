@@ -37,7 +37,9 @@ jobs:
             binary: '(VortexArena|XonoticGodot)\.exe$'
           - os: ubuntu-latest
             binary: '(VortexArena|XonoticGodot)\.x86_64$'
-          - os: macos-latest
+          # Pin macos-15 (arm64) rather than macos-latest (macos-26), which has been hitting
+          # GitHub's 15-minute hosted-runner acquisition timeout under peak capacity.
+          - os: macos-15
             binary: '(VortexArena|XonoticGodot)\.app/Contents/MacOS/'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -76,9 +78,13 @@ jobs:
         run: |
           dir=$(jq -r '.data.dir' "$RUNNER_TEMP/install.json")
           echo "game dir: $dir"
-          if ! find "$dir" -type f | grep -Eq '${{ matrix.binary }}'; then
+          # Write the listing to a file before grep: under `set -o pipefail`, piping `find | grep -Eq`
+          # fails on macOS with SIGPIPE when `grep -q` matches early and closes the pipe while BSD
+          # `find` is still traversing the rest of VortexArena.app.
+          find "$dir" -type f > "$RUNNER_TEMP/installed-files.txt"
+          if ! grep -Eq '${{ matrix.binary }}' "$RUNNER_TEMP/installed-files.txt"; then
             echo "::error::no game binary matching ${{ matrix.binary }} under $dir"
-            find "$dir" -maxdepth 3 | head -50
+            find "$dir" -maxdepth 3 | awk 'NR <= 50'
             exit 1
           fi
 
@@ -92,7 +98,7 @@ jobs:
 
       - name: Staging is left empty
         run: |
-          leftovers=$(find "$DATA_ROOT/game/staging" -mindepth 1 | head -20)
+          leftovers=$(find "$DATA_ROOT/game/staging" -mindepth 1 | awk 'NR <= 20')
           if [ -n "$leftovers" ]; then
             echo "::error::staging was not cleaned up after a successful install"
             echo "$leftovers"
