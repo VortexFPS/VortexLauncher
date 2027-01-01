@@ -177,7 +177,7 @@ public static class LinuxMenuEntry
         return retargeted is null ? (MenuEntryAction.None, null) : (MenuEntryAction.Retarget, retargeted);
     }
 
-    public static string Render(string appImage, string iconPath) => $"""
+    public static string Render(string appImage, string iconPath) => ($"""
         [Desktop Entry]
         Type=Application
         Name=Vortex Arena
@@ -192,7 +192,7 @@ public static class LinuxMenuEntry
         StartupWMClass={WmClass}
         X-Vortex-Managed=true
 
-        """;
+        """).Replace("\r\n", "\n");
 
     /// <summary>The entry pointed at <paramref name="appImage"/>, or null when it already is (or
     /// there is nothing to go on).
