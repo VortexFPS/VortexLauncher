@@ -33,26 +33,12 @@ gone, that nothing still holds the UDP port, and that the pidfile went with it. 
 `--json` through jq, which is what the JSON envelope and the exit codes are for. The unit suite covers
 each piece; this covers the seams, and the seams are where a fresh box fails.
 
-**It is red on the current code, and that is the finding.** The first run fails at `server start`, and
-the exec step after it fails for a second, unrelated reason. Both are in the runner, not in the
-workflow, and neither was worked around:
-
-- `SupervisedInstance.Cleanup()` deletes `instance.pid` unconditionally and `Dispose()` calls it, so
-  `vortex server start` deletes the pidfile of the child it just spawned as soon as the verb returns.
-  The server keeps running and keeps answering `getinfo`, but nothing can re-attach to it: the next
-  `vortex` invocation reports it `stopped` with no map, and `server stop` then returns `ok` while
-  leaking a process that still holds the port. The same deletion fires for an *adopted* instance, so on
-  a box running `vortex runner run`, one `vortex server list` destroys the daemon's ability to re-adopt
-  its servers after a restart — the thing `KillMode=process` in the generated unit file exists to make
-  possible.
-- `TryAdopt()` sets `_stdin = null` with the comment that commands go over rcon, and nothing goes over
-  rcon: `SendViaRconAsync` has no callers anywhere in the repo. So `server exec` against an instance
-  this process did not start fails `no_stdin` (exit 6), and the remediation the CLI prints — set
-  `rcon_password` in `server.cfg` — cannot help, because no code reads that password.
-
-Fixing either one alone does not turn the job green. The `if: failure()` step prints both, so a red run
-is read against them and a *new* failure is recognisable as new. Booting the server by some route no
-operator would take would have made this green and worth nothing.
+The two runner-lifecycle defects this workflow originally caught are fixed and covered by
+`SupervisorIntegrationTests` (`Disposing_the_runner_leaves_a_live_child_adoptable` and
+`An_adopted_instance_takes_commands_over_rcon`): `SupervisedInstance` separates `ReleaseHandles()`
+from `RetirePidFile()` so short-lived CLI commands leave `instance.pid` intact for a live server,
+and `SendAsync()` falls back to loopback rcon (reading `rcon_password` from `server.cfg`) when
+driving an adopted process without stdin. The job runs green against `main`.
 
 The server it boots is `tests/Launcher.FakeGameServer`, laid out in the scratch root the way an
 extracted release lands: `game/versions/<id>/<root>/VortexArena.x86_64`. No CLI verb registers a build,
