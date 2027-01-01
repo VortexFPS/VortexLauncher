@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
@@ -1038,6 +1039,8 @@ public sealed class SourceProvider
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true,
         };
         foreach (var arg in args)
@@ -1045,6 +1048,7 @@ public sealed class SourceProvider
         if (environment is not null)
             foreach (var (name, value) in environment)
                 psi.Environment[name] = value;
+        SanitizeBrokenGitConfigEnv(psi.Environment);
 
         Process process;
         try
@@ -1485,6 +1489,8 @@ public sealed class SourceProvider
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true,
         };
         foreach (var arg in args)
@@ -1492,6 +1498,7 @@ public sealed class SourceProvider
         if (environment is not null)
             foreach (var (name, value) in environment)
                 psi.Environment[name] = value;
+        SanitizeBrokenGitConfigEnv(psi.Environment);
 
         Process process;
         try
@@ -1561,5 +1568,43 @@ public sealed class SourceProvider
 
             return (process.ExitCode, lines);
         }
+    }
+
+    /// <summary>Guards child <c>git</c> invocations against a Windows environment-forwarding bug:
+    /// Win32 / Rust process launchers (including Velopack's updater restart) strip environment
+    /// variables whose value is empty, which leaves <c>GIT_CONFIG_COUNT=N</c> and
+    /// <c>GIT_CONFIG_KEY_i</c> set without the matching <c>GIT_CONFIG_VALUE_i</c>. Git then aborts
+    /// unconditionally with <c>error: missing config value GIT_CONFIG_VALUE_i</c>. When the
+    /// <c>GIT_CONFIG_*</c> set is intact we leave it untouched; only when it is already malformed do
+    /// we strip the broken entries so git can run.</summary>
+    internal static void SanitizeBrokenGitConfigEnv(IDictionary<string, string?> env)
+    {
+        if (!env.TryGetValue("GIT_CONFIG_COUNT", out var rawCount) || string.IsNullOrWhiteSpace(rawCount))
+            return;
+
+        var malformed = !int.TryParse(rawCount, out var count) || count < 0;
+        if (!malformed)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (!env.TryGetValue($"GIT_CONFIG_KEY_{i}", out var key) || key is null
+                    || !env.TryGetValue($"GIT_CONFIG_VALUE_{i}", out var val) || val is null)
+                {
+                    malformed = true;
+                    break;
+                }
+            }
+        }
+
+        if (!malformed)
+            return;
+
+        var toRemove = env.Keys
+            .Where(k => k.Equals("GIT_CONFIG_COUNT", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("GIT_CONFIG_KEY_", StringComparison.OrdinalIgnoreCase)
+                     || k.StartsWith("GIT_CONFIG_VALUE_", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        foreach (var k in toRemove)
+            env.Remove(k);
     }
 }

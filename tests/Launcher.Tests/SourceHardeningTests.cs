@@ -598,6 +598,39 @@ public sealed class SourceHardeningTests : ScratchTest
         Assert.Contains(report.Problems, p => p.Contains("99.0.100", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void SanitizeBrokenGitConfigEnv_strips_malformed_git_config_but_keeps_intact_entries()
+    {
+        // Intact GIT_CONFIG_COUNT with all keys and values present -> left untouched
+        var intact = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["GIT_CONFIG_COUNT"] = "2",
+            ["GIT_CONFIG_KEY_0"] = "credential.helper",
+            ["GIT_CONFIG_VALUE_0"] = "",
+            ["GIT_CONFIG_KEY_1"] = "http.sslVerify",
+            ["GIT_CONFIG_VALUE_1"] = "true",
+            ["PATH"] = "/usr/bin",
+        };
+        SourceProvider.SanitizeBrokenGitConfigEnv(intact);
+        Assert.Equal("2", intact["GIT_CONFIG_COUNT"]);
+        Assert.Equal("true", intact["GIT_CONFIG_VALUE_1"]);
+
+        // Corrupted by Windows/Velopack dropping empty GIT_CONFIG_VALUE_0 -> stripped cleanly
+        var broken = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["GIT_CONFIG_COUNT"] = "2",
+            ["GIT_CONFIG_KEY_0"] = "credential.helper",
+            ["GIT_CONFIG_KEY_1"] = "http.sslVerify",
+            ["GIT_CONFIG_VALUE_1"] = "true",
+            ["PATH"] = "/usr/bin",
+        };
+        SourceProvider.SanitizeBrokenGitConfigEnv(broken);
+        Assert.False(broken.ContainsKey("GIT_CONFIG_COUNT"));
+        Assert.False(broken.ContainsKey("GIT_CONFIG_KEY_0"));
+        Assert.False(broken.ContainsKey("GIT_CONFIG_VALUE_1"));
+        Assert.Equal("/usr/bin", broken["PATH"]);
+    }
+
     private sealed class SyncProgress<T>(Action<T> onReport) : IProgress<T>
     {
         public void Report(T value) => onReport(value);
