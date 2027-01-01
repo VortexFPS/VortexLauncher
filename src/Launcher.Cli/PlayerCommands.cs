@@ -67,6 +67,22 @@ public static class PlayerCommands
         }
     }
 
+    internal static bool TryParseChannel(string raw, out string normalized)
+    {
+        if (string.Equals(raw, ReleaseChannels.Stable, StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = ReleaseChannels.Stable;
+            return true;
+        }
+        if (string.Equals(raw, ReleaseChannels.Beta, StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = ReleaseChannels.Beta;
+            return true;
+        }
+        normalized = "";
+        return false;
+    }
+
     private static Command Install(Option<bool> jsonOption, Option<string?> rootOption)
     {
         var channel = new Option<string>("--channel")
@@ -89,23 +105,34 @@ public static class PlayerCommands
         command.SetAction(async (parse, ct) =>
         {
             var output = new Output(parse.GetValue(jsonOption));
+            var rawChannel = parse.GetValue(channel) ?? ReleaseChannels.Stable;
+            if (!TryParseChannel(rawChannel, out var ch))
+                return output.Fail("invalid_channel",
+                    $"unknown channel '{rawChannel}' — expected 'stable' or 'beta'",
+                    ExitCodes.Usage);
+
             var paths = new LauncherPaths(parse.GetValue(rootOption));
             using var http = LauncherHttp.Create();
             var installs = new InstallService(paths, new DownloadService(http));
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, parse.GetValue(channel));
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, ch);
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
                 return output.Fail("feed_unavailable",
                     $"no release found ({detail})", ExitCodes.Unavailable);
 
-            if (parse.GetValue(channel) == "stable" && manifest.Prerelease)
+            if (!ReleaseChannels.IsBeta(ch) && manifest.Prerelease)
                 return output.Fail("no_stable_release",
                     $"newest release {manifest.Tag} is a prerelease; use --channel beta",
                     ExitCodes.NotFound);
 
             var platformKey = PlatformKey.Current;
+            if (!manifest.IsInstallableOn(platformKey))
+                return output.Fail("package_unavailable",
+                    $"release {manifest.Tag} has no downloadable {platformKey} package",
+                    ExitCodes.Error);
+
             output.Progress($"installing {manifest.Version} ({platformKey})");
 
             var progress = new Progress<(string Phase, double Fraction)>(p =>
@@ -146,21 +173,103 @@ public static class PlayerCommands
         command.SetAction(async (parse, ct) =>
         {
             var output = new Output(parse.GetValue(jsonOption));
+            var rawChannel = parse.GetValue(channel);
+            string? ch = null;
+            if (rawChannel is not null)
+            {
+                if (!TryParseChannel(rawChannel, out var parsed))
+                    return output.Fail("invalid_channel",
+                        $"unknown channel '{rawChannel}' — expected 'stable' or 'beta'",
+                        ExitCodes.Usage);
+                ch = parsed;
+            }
+
             var paths = new LauncherPaths(parse.GetValue(rootOption));
             using var http = LauncherHttp.Create();
             var installs = new InstallService(paths, new DownloadService(http));
             var installed = installs.LoadCurrent();
 
-            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, parse.GetValue(channel));
+            var (manifest, detail, signatureError) = await FetchLatestAsync(http, ct, ch);
             if (signatureError is not null)
                 return output.Fail("signature_failed", signatureError, ExitCodes.VerificationFailed);
             if (manifest is null)
                 return output.Fail("feed_unavailable",
                     $"could not reach the release feed ({detail})", ExitCodes.Unavailable);
 
+            var platformKey = PlatformKey.Current;
+            var checkOnly = parse.GetValue(check);
+
+            if (ch is not null)
+            {
+                var verdict = UpdateAvailability.Evaluate(manifest, detail, installed, platformKey, ch);
+                switch (verdict.Status)
+                {
+                    case UpdateStatus.PrereleaseNeedsBetaChannel:
+                        if (checkOnly)
+                            return output.Ok(
+                                new
+                                {
+                                    installed = installed?.Version,
+                                    latest = manifest.Version,
+                                    update_available = false,
+                                    reason = "prerelease_needs_beta_channel",
+                                },
+                                $"newest release {manifest.Tag} is a prerelease; use --channel beta");
+                        return output.Fail("no_stable_release",
+                            $"newest release {manifest.Tag} is a prerelease; use --channel beta",
+                            ExitCodes.NotFound);
+
+                    case UpdateStatus.NoPackageForPlatform:
+                        if (checkOnly)
+                            return output.Ok(
+                                new
+                                {
+                                    installed = installed?.Version,
+                                    latest = manifest.Version,
+                                    update_available = false,
+                                    reason = "no_package_for_platform",
+                                },
+                                $"release {manifest.Tag} has no downloadable {platformKey} package");
+                        return output.Fail("package_unavailable",
+                            $"release {manifest.Tag} has no downloadable {platformKey} package",
+                            ExitCodes.Error);
+
+                    case UpdateStatus.UpToDate:
+                        return output.Ok(
+                            new { installed = installed!.Version, latest = manifest.Version, update_available = false },
+                            installed.IsSourceBuild
+                                ? $"pinned to source build {installed.Id} (latest release: {manifest.Version})"
+                                : $"up to date ({manifest.Version})");
+                }
+            }
+            else
+            {
+                if (!manifest.IsInstallableOn(platformKey))
+                {
+                    if (checkOnly)
+                        return output.Ok(
+                            new
+                            {
+                                installed = installed?.Version,
+                                latest = manifest.Version,
+                                update_available = false,
+                                reason = "no_package_for_platform",
+                            },
+                            $"release {manifest.Tag} has no downloadable {platformKey} package");
+                    return output.Fail("package_unavailable",
+                        $"release {manifest.Tag} has no downloadable {platformKey} package",
+                        ExitCodes.Error);
+                }
+
+                if (installed?.IsSourceBuild == true)
+                    return output.Ok(
+                        new { installed = installed.Version, latest = manifest.Version, update_available = false },
+                        $"pinned to source build {installed.Id} (latest release: {manifest.Version})");
+            }
+
             var available = installed is null || installed.Version != manifest.Version;
 
-            if (parse.GetValue(check))
+            if (checkOnly)
                 return output.Ok(
                     new { installed = installed?.Version, latest = manifest.Version, update_available = available },
                     available
@@ -178,7 +287,7 @@ public static class PlayerCommands
             // Stay on whatever layout is already installed. InstalledState normalizes the old "fat"
             // spelling on read, so a marker written before the rename compares correctly here.
             var (state, failure) = await TryInstallAsync(output, () => installs.InstallAsync(
-                manifest, PlatformKey.Current,
+                manifest, platformKey,
                 preferCore: installed?.Layout != InstalledState.LayoutComplete, progress, ct));
             if (state is null)
                 return failure;

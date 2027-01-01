@@ -205,6 +205,7 @@ public static class SourceCommands
                     tools = report.Tools.Select(t => new { t.Name, ok = t.Ok, path = t.Path, t.Problem }),
                     ready = report.Ready,
                     problems = report.Problems,
+                    notes = report.Notes,
                     // Null when the ref predates vx, or when doctor could not be read. Nested rather
                     // than merged into `tools` so a consumer can tell which side of the repo boundary
                     // each verdict came from, and so `ready` keeps meaning only what the launcher
@@ -272,6 +273,12 @@ public static class SourceCommands
 
             if (report.LastBuildId is not null)
                 output.Line($"  last build {report.LastBuildId} ({report.LastBuiltAt:yyyy-MM-dd HH:mm})");
+
+            if (report.Notes.Count > 0)
+            {
+                foreach (var note in report.Notes)
+                    output.Line($"  note       {note}");
+            }
 
             if (report.Ready)
             {

@@ -84,6 +84,9 @@ public sealed class BuildStore(LauncherPaths paths)
 
         foreach (var dir in new DirectoryInfo(paths.VersionsDir).GetDirectories())
         {
+            if (dir.Name.Contains(".old-", StringComparison.Ordinal))
+                continue;
+
             if (known.TryGetValue(dir.Name, out var record))
             {
                 builds.Add(record);
@@ -93,12 +96,13 @@ public sealed class BuildStore(LauncherPaths paths)
             // On disk with no metadata: adopt it. Version and dir name agree for every release build,
             // and Root is recoverable because the zip's top-level directory is the only thing in here.
             var root = dir.GetDirectories().Length == 1 ? dir.GetDirectories()[0].Name : "";
+            var platformKey = InferPlatformKey(root) ?? PlatformKey.Current;
             builds.Add(new BuildRecord
             {
                 Id = dir.Name,
                 DirName = dir.Name,
                 Version = dir.Name,
-                PlatformKey = PlatformKey.Current,
+                PlatformKey = platformKey,
                 Layout = InstalledState.LayoutComplete,
                 Root = root,
                 Provider = BuildProviders.Release,
@@ -194,11 +198,29 @@ public sealed class BuildStore(LauncherPaths paths)
         }
     }
 
+    private static string? InferPlatformKey(string root)
+    {
+        if (string.IsNullOrEmpty(root))
+            return null;
+        foreach (var (key, expectedRoot) in PlatformKey.ZipSuffixMap.Values)
+            if (string.Equals(expectedRoot, root, StringComparison.Ordinal))
+                return key;
+        return null;
+    }
+
     private void SaveMetadata(Dictionary<string, BuildRecord> builds)
     {
         Directory.CreateDirectory(paths.GameDir);
-        var tmp = MetadataPath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(builds, ReleaseManifest.JsonOptions));
-        File.Move(tmp, MetadataPath, overwrite: true);
+        var tmp = MetadataPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(builds, ReleaseManifest.JsonOptions));
+            File.Move(tmp, MetadataPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (IOException) { }
+            throw;
+        }
     }
 }

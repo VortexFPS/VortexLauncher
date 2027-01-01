@@ -23,14 +23,13 @@ namespace Launcher.Desktop.Controls;
 /// a backtracking pattern over hostile input is a hang, not a crash.</summary>
 public sealed class MarkdownView : Decorator
 {
-    // Matches MainWindow.axaml, which sets its colours as literals; a theme resource here would be
-    // the one indirection in the window.
-    private static readonly IBrush BodyBrush = SolidColorBrush.Parse("#aeb7c6");
-    private static readonly IBrush HeadingBrush = SolidColorBrush.Parse("#e8ecf4");
-    private static readonly IBrush LinkBrush = SolidColorBrush.Parse("#7fd4ff");
-    private static readonly IBrush MutedBrush = SolidColorBrush.Parse("#5a6478");
-    private static readonly IBrush CodeBrush = SolidColorBrush.Parse("#c8d3e6");
-    private static readonly IBrush CodeBackground = SolidColorBrush.Parse("#0d1017");
+    // Matches App.axaml's WCAG AA dark-navy Vortex Arena tokens.
+    private static readonly IBrush BodyBrush = SolidColorBrush.Parse("#c5cedd");
+    private static readonly IBrush HeadingBrush = SolidColorBrush.Parse("#eef2f8");
+    private static readonly IBrush LinkBrush = SolidColorBrush.Parse("#58b4ff");
+    private static readonly IBrush MutedBrush = SolidColorBrush.Parse("#8594ad");
+    private static readonly IBrush CodeBrush = SolidColorBrush.Parse("#d6e0f0");
+    private static readonly IBrush CodeBackground = SolidColorBrush.Parse("#0b0f17");
 
     private static readonly FontFamily MonoFont =
         new("Cascadia Mono,Consolas,Menlo,DejaVu Sans Mono,monospace");

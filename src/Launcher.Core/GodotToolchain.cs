@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Launcher.Core;
@@ -43,7 +45,74 @@ public static partial class BuildTools
         FindOnPath(name) ?? throw new SourceBuildException(code,
             $"{name} was not found on PATH, and a source build needs it. {install}");
 
-    /// <summary>Python 3, which is what the game repo's build tooling is written in.
+    /// <summary>Environment variables applied to <c>dotnet build</c>, Godot <c>--export-release</c>,
+    /// and <c>./vx</c> invocations: disables lingering MSBuild worker nodes and sets
+    /// <c>DOTNET_ROLL_FORWARD=LatestMajor</c> when the caller has not already set it.</summary>
+    internal static IReadOnlyDictionary<string, string> DotnetBuildEnvironment(
+        IReadOnlyDictionary<string, string>? extra = null)
+    {
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+        };
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_ROLL_FORWARD")))
+            env["DOTNET_ROLL_FORWARD"] = "LatestMajor";
+
+        if (extra is not null)
+            foreach (var (key, value) in extra)
+                env[key] = value;
+
+        return env;
+    }
+
+    /// <summary>Verify that <paramref name="dotnetPath"/> can satisfy <paramref name="checkout"/>'s
+    /// <c>global.json</c> (if any) by probing <c>dotnet --version</c> with that working directory.
+    /// Returns the resolved SDK version string on success; throws <see cref="SourceFailure.DotnetMissing"/>
+    /// with a clear message naming the required SDK when the host SDK cannot satisfy it.</summary>
+    internal static string VerifyDotnetForCheckout(string dotnetPath, string checkout)
+    {
+        var (exitCode, stdout, stderr) = CaptureResult(dotnetPath, ["--version"], workingDir: checkout);
+        var versionLine = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .FirstOrDefault(l => l.Length > 0);
+
+        if (exitCode == 0 && versionLine is not null && DotnetVersionPattern().IsMatch(versionLine))
+            return versionLine;
+
+        var requiredSdk = ReadGlobalJsonSdkVersion(checkout);
+        var detail = (stderr.Length > 0 ? stderr : stdout).Trim();
+        if (detail.Length > 300)
+            detail = detail[..300] + "…";
+
+        var requirement = requiredSdk is not null
+            ? $" (this checkout's global.json requires .NET SDK {requiredSdk})"
+            : "";
+        var suffix = detail.Length > 0 ? $": {detail}" : "";
+
+        throw new SourceBuildException(SourceFailure.DotnetMissing,
+            $"the .NET SDK at '{dotnetPath}' cannot build {checkout}{requirement}{suffix}. " +
+            "Install the required .NET SDK from https://dotnet.microsoft.com/download.");
+    }
+
+    internal static string? ReadGlobalJsonSdkVersion(string checkout)
+    {
+        var globalJson = Path.Combine(checkout, "global.json");
+        if (!File.Exists(globalJson))
+            return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(globalJson));
+            if (doc.RootElement.TryGetProperty("sdk", out var sdk)
+                && sdk.ValueKind == JsonValueKind.Object
+                && sdk.TryGetProperty("version", out var version)
+                && version.ValueKind == JsonValueKind.String)
+                return version.GetString();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+        return null;
+    }
+
+    /// <summary>Python >= 3.9, which is what the game repo's build tooling is written in.
     ///
     /// The launcher calls those scripts instead of porting them, so this is a hard requirement rather
     /// than a nicety. Porting fetch-engine-template.py into C# would give the project two downloaders
@@ -52,9 +121,19 @@ public static partial class BuildTools
     public static string ResolvePython()
     {
         if (Environment.GetEnvironmentVariable("VORTEX_PYTHON") is { Length: > 0 } configured)
-            return File.Exists(configured) ? configured : throw new SourceBuildException(
-                SourceFailure.PythonMissing,
-                $"VORTEX_PYTHON is set to '{configured}', which does not exist");
+        {
+            if (!File.Exists(configured))
+                throw new SourceBuildException(SourceFailure.PythonMissing,
+                    $"VORTEX_PYTHON is set to '{configured}', which does not exist");
+
+            var configuredVersion = Capture(configured, ["--version"]).Trim();
+            if (!IsSupportedPythonVersion(configuredVersion))
+                throw new SourceBuildException(SourceFailure.PythonMissing,
+                    $"VORTEX_PYTHON ('{configured}') reported '{(configuredVersion.Length > 0 ? configuredVersion : "no version")}', " +
+                    "but Python 3.9 or newer is required.");
+
+            return configured;
+        }
 
         foreach (var name in OperatingSystem.IsWindows()
                      ? new[] { "python3", "python", "py" }
@@ -62,18 +141,34 @@ public static partial class BuildTools
         {
             if (FindOnPath(name) is not { } path)
                 continue;
-            // "python" is Python 2 on some boxes and a Windows Store stub on others, and both would
-            // fail deep inside a script with an unhelpful message.
-            if (Capture(path, ["--version"]).Contains("Python 3", StringComparison.Ordinal))
+            // "python" is Python 2 on some boxes and a Windows Store stub on others, and older
+            // Python 3.x (< 3.9) lacks PEP 585 generic annotations used by the game repo's scripts.
+            if (IsSupportedPythonVersion(Capture(path, ["--version"])))
                 return path;
         }
 
         throw new SourceBuildException(SourceFailure.PythonMissing,
-            "no Python 3 on PATH. A source build runs the game repo's own tooling " +
+            "no Python 3.9+ found on PATH. A source build runs the game repo's own tooling " +
             "(tools/data/fetch-engine-template.py, tools/verify-engine-template.py) rather than a " +
-            "second copy of it inside the launcher, so Python 3 is required. Install it from " +
-            "https://www.python.org/downloads/ or your package manager, or set VORTEX_PYTHON.");
+            "second copy of it inside the launcher, so Python 3.9 or newer is required. Install it " +
+            "from https://www.python.org/downloads/ or your package manager, or set VORTEX_PYTHON.");
     }
+
+    internal static bool IsSupportedPythonVersion(string versionOutput)
+    {
+        var match = PythonVersionPattern().Match(versionOutput);
+        if (!match.Success)
+            return false;
+        return int.TryParse(match.Groups[1].Value, out var major)
+               && int.TryParse(match.Groups[2].Value, out var minor)
+               && (major > 3 || (major == 3 && minor >= 9));
+    }
+
+    [GeneratedRegex(@"Python\s+(\d+)\.(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex PythonVersionPattern();
+
+    [GeneratedRegex(@"^\d+\.\d+")]
+    private static partial Regex DotnetVersionPattern();
 
     /// <summary>bash, for tools/package.sh.
     ///
@@ -116,6 +211,13 @@ public static partial class BuildTools
 
         yield return @"C:\Program Files\Git\bin\bash.exe";
         yield return @"C:\Program Files (x86)\Git\bin\bash.exe";
+
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrEmpty(localAppData))
+        {
+            yield return Path.Combine(localAppData, "Programs", "Git", "bin", "bash.exe");
+            yield return Path.Combine(localAppData, "Programs", "Git", "usr", "bin", "bash.exe");
+        }
     }
 
     private static bool IsWslLauncher(string path) =>
@@ -123,11 +225,23 @@ public static partial class BuildTools
         path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.System),
             StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Run something and return its stdout, swallowing every failure.
+    /// <summary>Run something and return its stdout (falling back to stderr), swallowing every failure.
     ///
     /// Only for probes, where "it did not run" and "it printed nothing useful" lead to the same
     /// place: the caller rejects the candidate and says so.</summary>
-    internal static string Capture(string exe, IReadOnlyList<string> args)
+    internal static string Capture(string exe, IReadOnlyList<string> args, string? workingDir = null,
+        int timeoutMs = 20_000)
+    {
+        var (_, stdout, stderr) = CaptureResult(exe, args, workingDir, timeoutMs);
+        // Godot writes its version banner to stdout, python -V to stdout on 3.4+ and stderr
+        // before it; take whichever came back.
+        return stdout.Length > 0 ? stdout : stderr;
+    }
+
+    /// <summary>Run a probe command, draining stdout and stderr concurrently so large output on either
+    /// stream can never deadlock the pipe, and killing the entire process tree on timeout.</summary>
+    internal static (int ExitCode, string Stdout, string Stderr) CaptureResult(
+        string exe, IReadOnlyList<string> args, string? workingDir = null, int timeoutMs = 20_000)
     {
         try
         {
@@ -138,25 +252,55 @@ public static partial class BuildTools
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
+            if (!string.IsNullOrEmpty(workingDir))
+                psi.WorkingDirectory = workingDir;
             foreach (var arg in args)
                 psi.ArgumentList.Add(arg);
 
             using var process = Process.Start(psi);
             if (process is null)
-                return "";
+                return (-1, "", "");
 
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            if (!process.WaitForExit(20_000))
-                return "";
-            // Godot writes its version banner to stdout, python -V to stdout on 3.4+ and stderr
-            // before it; take whichever came back.
-            return stdout.Length > 0 ? stdout : stderr;
+            var stdout = new StringBuilder();
+            var stderr = new StringBuilder();
+
+            process.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is not null)
+                    lock (stdout) stdout.AppendLine(e.Data);
+            };
+            process.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is not null)
+                    lock (stderr) stderr.AppendLine(e.Data);
+            };
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            if (!process.WaitForExit(timeoutMs))
+            {
+                TryKillProcessTree(process);
+                return (-1, "", "timed out");
+            }
+
+            // Parameterless WaitForExit waits for the async stdout/stderr event handlers to drain.
+            process.WaitForExit();
+
+            string outText, errText;
+            lock (stdout) outText = stdout.ToString();
+            lock (stderr) errText = stderr.ToString();
+            return (process.ExitCode, outText, errText);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
-            return "";
+            return (-1, "", ex.Message);
         }
+    }
+
+    internal static void TryKillProcessTree(Process process)
+    {
+        try { process.Kill(entireProcessTree: true); }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or Win32Exception) { }
     }
 }
 
@@ -208,6 +352,16 @@ public sealed partial record GodotEditor
 
         var numeric = string.Join('.', raw.Split('.').TakeWhile(p => int.TryParse(p, out _)));
         var rest = raw.Split('.').SkipWhile(p => int.TryParse(p, out _)).ToArray();
+        var isMono = rest.Contains("mono", StringComparer.OrdinalIgnoreCase);
+
+        // For a repo-local .godot-bin/ install, verify the companion GodotSharp/ assemblies exist:
+        // a mono binary without GodotSharp/ starts fine and then crashes with "Assemblies not found"
+        // when loading C# during export. macOS bundles keep GodotSharp under Contents/Resources/.
+        if (isMono && origin == RepoLocalOrigin && !HasRepoLocalGodotSharp(path))
+            throw new SourceBuildException(SourceFailure.EditorUnusable,
+                $"'{path}' ({origin}) is missing its GodotSharp/ assemblies directory, so it cannot " +
+                "load or export C#. Re-run `./vx setup --profile launcher --yes` (or delete .godot-bin/ " +
+                "and rebuild) to reinstall the complete editor.");
 
         return new GodotEditor
         {
@@ -215,8 +369,29 @@ public sealed partial record GodotEditor
             RawVersion = raw,
             Version = numeric,
             Channel = rest.FirstOrDefault(),
-            Mono = rest.Contains("mono", StringComparer.OrdinalIgnoreCase),
+            Mono = isMono,
         };
+    }
+
+    private const string RepoLocalOrigin = ".godot-bin/ in the checkout";
+
+    internal static bool HasRepoLocalGodotSharp(string editorPath)
+    {
+        var dir = System.IO.Path.GetDirectoryName(editorPath);
+        if (string.IsNullOrEmpty(dir))
+            return false;
+
+        if (Directory.Exists(System.IO.Path.Combine(dir, "GodotSharp")))
+            return true;
+
+        // macOS bundle layout: Godot.app/Contents/MacOS/Godot -> Godot.app/Contents/Resources/GodotSharp
+        var contentsDir = Directory.GetParent(dir)?.FullName;
+        if (contentsDir is not null
+            && string.Equals(System.IO.Path.GetFileName(dir), "MacOS", StringComparison.OrdinalIgnoreCase)
+            && Directory.Exists(System.IO.Path.Combine(contentsDir, "Resources", "GodotSharp")))
+            return true;
+
+        return false;
     }
 
     /// <summary>Refuse unless this editor is the engine the checkout pins.
@@ -296,10 +471,10 @@ public sealed partial record GodotEditor
                          System.IO.Path.Combine(bin, "godot"),
                      })
                 if (File.Exists(candidate))
-                    return (candidate, ".godot-bin/ in the checkout");
+                    return (candidate, RepoLocalOrigin);
         }
 
-        foreach (var name in new[] { "godot4", "godot", "Godot" })
+        foreach (var name in new[] { "godot4", "godot", "Godot", "godot-mono" })
             if (BuildTools.FindOnPath(name) is { } found)
                 return (PreferConsoleBuild(found), $"PATH ({name})");
 
@@ -340,12 +515,51 @@ public sealed partial record GodotEditor
     /// message naming a real alternative rather than the oldest thing on disk.</summary>
     private static IEnumerable<string> PlatformInstallCandidates()
     {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
         if (OperatingSystem.IsMacOS())
-            return ["/Applications/Godot_mono.app/Contents/MacOS/Godot",
-                "/Applications/Godot.app/Contents/MacOS/Godot"];
+        {
+            var macCandidates = new List<string>
+            {
+                "/Applications/Godot_mono.app/Contents/MacOS/Godot",
+                "/Applications/Godot.app/Contents/MacOS/Godot",
+            };
+            if (!string.IsNullOrEmpty(home))
+            {
+                var userApps = System.IO.Path.Combine(home, "Applications");
+                macCandidates.Add(System.IO.Path.Combine(userApps, "Godot_mono.app", "Contents", "MacOS", "Godot"));
+                macCandidates.Add(System.IO.Path.Combine(userApps, "Godot.app", "Contents", "MacOS", "Godot"));
+                try
+                {
+                    if (Directory.Exists(userApps))
+                    {
+                        foreach (var app in Directory.EnumerateDirectories(userApps, "Godot*.app")
+                                     .OrderByDescending(d => d.Contains("mono", StringComparison.OrdinalIgnoreCase))
+                                     .ThenByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                        {
+                            var bin = System.IO.Path.Combine(app, "Contents", "MacOS", "Godot");
+                            if (!macCandidates.Contains(bin, StringComparer.Ordinal))
+                                macCandidates.Add(bin);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return macCandidates;
+        }
 
         if (!OperatingSystem.IsWindows())
-            return ["/usr/local/bin/godot", "/usr/bin/godot"];
+        {
+            var linuxCandidates = new List<string> { "/usr/local/bin/godot", "/usr/bin/godot" };
+            if (!string.IsNullOrEmpty(home))
+            {
+                var localBin = System.IO.Path.Combine(home, ".local", "bin");
+                linuxCandidates.Insert(0, System.IO.Path.Combine(localBin, "godot-mono"));
+                linuxCandidates.Insert(0, System.IO.Path.Combine(localBin, "godot4"));
+                linuxCandidates.Insert(0, System.IO.Path.Combine(localBin, "godot"));
+            }
+            return linuxCandidates;
+        }
 
         var found = new List<string>();
 

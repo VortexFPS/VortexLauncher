@@ -165,9 +165,17 @@ public sealed class LauncherSettingsStore
     {
         Directory.CreateDirectory(_dir);
         // temp + move, same as current.json: a crash mid-write must not leave a torn settings file
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(settings, ReleaseManifest.JsonOptions));
-        File.Move(tmp, FilePath, overwrite: true);
+        var tmp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(settings, ReleaseManifest.JsonOptions));
+            File.Move(tmp, FilePath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (IOException) { }
+            throw;
+        }
     }
 }
 
@@ -197,12 +205,14 @@ public static class ChannelFeeds
 /// outright while the game is running — both things worth knowing BEFORE it starts, not after.</summary>
 public static class InstallRelocation
 {
-    /// <summary>What a root change carries: the installed builds and the shared asset store.
+    /// <summary>What a root change carries: the installed builds, the shared asset store, and
+    /// source-build specs/checkouts.
     ///
     /// runner/ and instances/ deliberately stay put. Those belong to the dedicated-server runner, and
     /// a player changing where the game installs has no business yanking a live server's state out
     /// from under it.</summary>
-    private static string[] Subtrees(LauncherPaths paths) => [paths.GameDir, paths.AssetStoreDir];
+    private static string[] Subtrees(LauncherPaths paths) =>
+        [paths.GameDir, paths.AssetStoreDir, paths.SourceDir];
 
     /// <summary>Bytes a move would have to carry; 0 when there is nothing at this root. Walks the
     /// tree, so call it off the UI thread.</summary>
@@ -232,7 +242,12 @@ public static class InstallRelocation
     /// player (leftovers that could not be cleaned up); throws if the move did not happen, in which
     /// case the old root is left exactly as it was.</summary>
     public static IReadOnlyList<string> Move(LauncherPaths from, LauncherPaths to,
-        IProgress<(string Phase, double Fraction)>? progress = null, CancellationToken ct = default)
+        IProgress<(string Phase, double Fraction)>? progress = null, CancellationToken ct = default) =>
+        Move(from, to, progress, ct, freeSpace: null);
+
+    internal static IReadOnlyList<string> Move(LauncherPaths from, LauncherPaths to,
+        IProgress<(string Phase, double Fraction)>? progress, CancellationToken ct,
+        Func<string, long?>? freeSpace)
     {
         if (SameDirectory(from.Root, to.Root))
             return [];
@@ -244,6 +259,9 @@ public static class InstallRelocation
             .Where(p => Directory.Exists(p.First))
             .ToList();
 
+        if (pairs.Count == 0)
+            return [];
+
         // Check every destination before touching anything: a refusal halfway through is the messy case.
         foreach (var (_, dst) in pairs)
         {
@@ -251,37 +269,118 @@ public static class InstallRelocation
                 throw new IOException($"'{dst}' already exists and is not empty — pick an empty folder");
         }
 
-        var warnings = new List<string>();
-        var moved = new List<(string From, string To)>();
-        progress?.Report(("Moving game files", 0));
+        // Verify no install is actively running in `from` before moving anything.
+        // We move non-game subtrees (assets, source) while holding `from`'s install lock, then move
+        // `game/` last (releasing our own handle on `.install.lock` right around the rename/delete so
+        // Windows never fails with a self-inflicted sharing violation).
+        var hasGameDir = Directory.Exists(from.GameDir);
+        InstallLock? installLock = hasGameDir ? InstallLock.Acquire(from) : null;
+
+        var spaceProbe = freeSpace ?? DiskSpace.AvailableBytes;
         try
         {
-            foreach (var (src, dst) in pairs)
-            {
-                warnings.AddRange(MoveTree(src, dst, progress, ct));
-                moved.Add((src, dst));
-            }
-        }
-        catch
-        {
-            // Put back whatever already made it across. A half-moved install — builds under the new
-            // root, asset store under the old one — is precisely the orphaned state this code exists
-            // to prevent, and the caller is about to keep pointing at the old root.
-            foreach (var (src, dst) in moved)
-            {
-                try { MoveTree(dst, src, null, CancellationToken.None); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            throw;
-        }
+            // When moving across volumes (or when space is explicitly probed), verify enough space
+            // before starting a multi-GB copy.
+            var totalBytes = pairs.Sum(p => DirectorySize(p.First));
+            if (totalBytes > 0 && (freeSpace is not null || !IsSameVolume(from.Root, to.Root)))
+                RequireSpace(to.Root, totalBytes + InstallService.FreeSpaceMargin, spaceProbe);
 
-        progress?.Report(("Moving game files", 1));
-        return warnings;
+            // Order non-GameDir subtrees first so `installLock` stays held while moving assets/source.
+            var ordered = pairs
+                .OrderBy(p => SameDirectory(p.First, from.GameDir) ? 1 : 0)
+                .ToList();
+
+            var warnings = new List<string>();
+            var moved = new List<(string From, string To)>();
+            progress?.Report(("Moving game files", 0));
+            try
+            {
+                foreach (var (src, dst) in ordered)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var isGameDir = SameDirectory(src, from.GameDir);
+                    if (isGameDir && installLock is not null)
+                    {
+                        installLock.Dispose();
+                        installLock = null;
+                    }
+
+                    warnings.AddRange(MoveTree(src, dst, progress, ct, spaceProbe,
+                        skipLockFile: isGameDir));
+                    moved.Add((src, dst));
+                }
+            }
+            catch
+            {
+                // Put back whatever already made it across. A half-moved install — builds under the new
+                // root, asset store under the old one — is precisely the orphaned state this code exists
+                // to prevent, and the caller is about to keep pointing at the old root.
+                foreach (var (src, dst) in moved)
+                {
+                    try { MoveTree(dst, src, null, CancellationToken.None, spaceProbe, skipLockFile: false); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                throw;
+            }
+
+            progress?.Report(("Moving game files", 1));
+            return warnings;
+        }
+        finally
+        {
+            installLock?.Dispose();
+        }
+    }
+
+    private static void RequireSpace(string targetRoot, long need, Func<string, long?> spaceProbe)
+    {
+        if (spaceProbe(targetRoot) is not { } free || free >= need)
+            return;
+        throw new InsufficientDiskSpaceException(
+            $"Not enough disk space to move game files to '{targetRoot}': need about " +
+            $"{DiskSpace.Format(need)}, and {DiskSpace.Format(free)} is available.");
+    }
+
+    private static bool IsSameVolume(string a, string b)
+    {
+        try
+        {
+            var fullA = Path.GetFullPath(a);
+            var fullB = Path.GetFullPath(b);
+            if (OperatingSystem.IsWindows())
+                return string.Equals(Path.GetPathRoot(fullA), Path.GetPathRoot(fullB),
+                    StringComparison.OrdinalIgnoreCase);
+
+            var resolvedA = DiskSpace.ResolveLinks(fullA);
+            var resolvedB = DiskSpace.ResolveLinks(fullB);
+            var mountA = MountRootFor(resolvedA);
+            var mountB = MountRootFor(resolvedB);
+            return mountA is not null && string.Equals(mountA, mountB, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static string? MountRootFor(string resolvedPath)
+    {
+        return DriveInfo.GetDrives()
+            .Where(d => d.IsReady && IsUnderMount(resolvedPath, d.RootDirectory.FullName))
+            .MaxBy(d => d.RootDirectory.FullName.Length)
+            ?.RootDirectory.FullName;
+
+        static bool IsUnderMount(string path, string mountPoint)
+        {
+            var root = mountPoint.EndsWith('/') ? mountPoint : mountPoint + "/";
+            return path == mountPoint || path.StartsWith(root, StringComparison.Ordinal) || mountPoint == "/";
+        }
     }
 
     private static List<string> MoveTree(string src, string dst,
-        IProgress<(string Phase, double Fraction)>? progress, CancellationToken ct)
+        IProgress<(string Phase, double Fraction)>? progress, CancellationToken ct,
+        Func<string, long?> spaceProbe, bool skipLockFile)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
         if (Directory.Exists(dst))
@@ -298,18 +397,28 @@ public static class InstallRelocation
             // Across volumes there is no rename — the bytes have to be copied. Falls through.
         }
 
+        var size = DirectorySize(src);
+        if (size > 0)
+            RequireSpace(dst, size + InstallService.FreeSpaceMargin, spaceProbe);
+
         try
         {
-            CopyTree(src, dst, progress, ct);
+            CopyTree(src, dst, progress, ct, skipLockFile);
         }
         catch
         {
-            try { Directory.Delete(dst, recursive: true); } catch (IOException) { } // no half-copy left behind
+            try
+            {
+                IoRetry.ClearReadOnlyAttributes(dst);
+                Directory.Delete(dst, recursive: true);
+            }
+            catch (IOException) { } // no half-copy left behind
             throw;
         }
 
         try
         {
+            IoRetry.ClearReadOnlyAttributes(src);
             Directory.Delete(src, recursive: true); // only once every byte is across
             return [];
         }
@@ -321,32 +430,84 @@ public static class InstallRelocation
         }
     }
 
+    /// <summary>Copy a tree across volumes, preserving symlinks as symlinks so macOS <c>.app</c>
+    /// bundles and git checkouts do not get dereferenced or broken.</summary>
     private static void CopyTree(string src, string dst,
-        IProgress<(string Phase, double Fraction)>? progress, CancellationToken ct)
+        IProgress<(string Phase, double Fraction)>? progress, CancellationToken ct,
+        bool skipLockFile)
     {
-        var files = new DirectoryInfo(src).EnumerateFiles("*", SearchOption.AllDirectories).ToList();
-        var total = Math.Max(1, files.Sum(f => f.Length));
+        var total = Math.Max(1L, DirectorySize(src));
         long done = 0;
+        CopyRecursive(src, dst, isRoot: true);
 
-        Directory.CreateDirectory(dst);
-        foreach (var dir in Directory.EnumerateDirectories(src, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Rebase(dir));
-
-        foreach (var file in files)
+        void CopyRecursive(string fromDir, string toDir, bool isRoot)
         {
-            ct.ThrowIfCancellationRequested();
-            file.CopyTo(Rebase(file.FullName), overwrite: true);
-            done += file.Length;
-            progress?.Report(("Moving game files", (double)done / total));
-        }
+            Directory.CreateDirectory(toDir);
+            foreach (var entry in new DirectoryInfo(fromDir).EnumerateFileSystemInfos())
+            {
+                ct.ThrowIfCancellationRequested();
 
-        string Rebase(string path) => Path.Combine(dst, Path.GetRelativePath(src, path));
+                if (isRoot && skipLockFile
+                    && string.Equals(entry.Name, InstallLock.FileName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var target = Path.Combine(toDir, entry.Name);
+
+                if (entry.LinkTarget is { } linkTarget)
+                {
+                    try
+                    {
+                        if (entry is DirectoryInfo)
+                            Directory.CreateSymbolicLink(target, linkTarget);
+                        else
+                            File.CreateSymbolicLink(target, linkTarget);
+                        continue;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // Windows requires privilege for symlinks; macOS/Linux must preserve them.
+                        if (!OperatingSystem.IsWindows())
+                            throw;
+                    }
+                }
+
+                if (entry is DirectoryInfo subDir)
+                {
+                    CopyRecursive(subDir.FullName, target, isRoot: false);
+                }
+                else if (entry is FileInfo file)
+                {
+                    file.CopyTo(target, overwrite: true);
+                    done += file.Length;
+                    progress?.Report(("Moving game files", Math.Min(1.0, (double)done / total)));
+                }
+            }
+        }
     }
 
     private static long DirectorySize(string dir)
     {
-        var info = new DirectoryInfo(dir);
-        return info.Exists ? info.EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0;
+        if (!Directory.Exists(dir))
+            return 0;
+
+        long total = 0;
+        var stack = new Stack<string>();
+        stack.Push(dir);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            foreach (var entry in new DirectoryInfo(current).EnumerateFileSystemInfos())
+            {
+                // Do not traverse symlinks when measuring size (avoids double-counting or cycles).
+                if (entry.LinkTarget is not null)
+                    continue;
+                if (entry is DirectoryInfo subDir)
+                    stack.Push(subDir.FullName);
+                else if (entry is FileInfo file)
+                    total += file.Length;
+            }
+        }
+        return total;
     }
 
     private static string Normalize(string path) =>

@@ -8,6 +8,7 @@ public static class PlatformKey
     public const string WindowsDedicated = "windows-dedicated-x86_64";
     public const string Linux = "linux-x86_64";
     public const string LinuxDedicated = "linux-dedicated-x86_64";
+    public const string LinuxDedicatedArm64 = "linux-dedicated-arm64";
     public const string MacOS = "macos-universal";
 
     /// <summary>zip-name suffix → (platform key, zip internal root dir). Used by the API-fallback
@@ -19,17 +20,18 @@ public static class PlatformKey
             [WindowsDedicated] = (WindowsDedicated, "windows-dedicated"),
             [Linux] = (Linux, "linux-client"),
             [LinuxDedicated] = (LinuxDedicated, "linux-dedicated"),
+            [LinuxDedicatedArm64] = (LinuxDedicatedArm64, "linux-dedicated-arm64"),
             [MacOS] = (MacOS, "macos-client"),
         };
 
-    /// <summary>The two server builds. A host operator resolves one of these; a player never does.
+    /// <summary>The server builds. A host operator resolves one of these; a player never does.
     ///
     /// <para>There is deliberately no macOS entry: a dedicated server runs on a rented host and nobody
     /// rents macOS. The game's macos-client is already its one best-effort target, exporting from the
     /// STOCK template rather than the pinned one, so a macos-dedicated would double that unpinned
     /// surface for an operator who does not exist.</para></summary>
     public static readonly IReadOnlySet<string> Dedicated =
-        new HashSet<string> { WindowsDedicated, LinuxDedicated };
+        new HashSet<string> { WindowsDedicated, LinuxDedicated, LinuxDedicatedArm64 };
 
     /// <summary>The key for the machine we're running on (the launcher targets clients only).</summary>
     public static string Current => Resolve(
@@ -52,6 +54,7 @@ public static class PlatformKey
         WindowsDedicated => $"{prefix.ToLowerInvariant()}-dedicated.exe",
         Linux => $"{prefix}.x86_64",
         LinuxDedicated => $"{prefix.ToLowerInvariant()}-dedicated.x86_64",
+        LinuxDedicatedArm64 => $"{prefix.ToLowerInvariant()}-dedicated.arm64",
         MacOS => Path.Combine($"{prefix}.app", "Contents", "MacOS", prefix),
         _ => throw new ArgumentException($"unknown platform key '{key}'", nameof(key)),
     };

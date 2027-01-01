@@ -39,7 +39,7 @@ public sealed record SourceSpec
 /// alone; see <see cref="SourceProvider.CheckoutFor"/>.</summary>
 public sealed class SourceStore(LauncherPaths paths)
 {
-    private string Dir => Path.Combine(paths.Root, "source");
+    private string Dir => paths.SourceDir;
     private string FilePath => Path.Combine(Dir, "sources.json");
 
     public IReadOnlyList<SourceSpec> List() =>
@@ -105,8 +105,16 @@ public sealed class SourceStore(LauncherPaths paths)
     private void Write(Dictionary<string, SourceSpec> all)
     {
         Directory.CreateDirectory(Dir);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(all, ReleaseManifest.JsonOptions));
-        File.Move(tmp, FilePath, overwrite: true);
+        var tmp = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(all, ReleaseManifest.JsonOptions));
+            File.Move(tmp, FilePath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (IOException) { }
+            throw;
+        }
     }
 }

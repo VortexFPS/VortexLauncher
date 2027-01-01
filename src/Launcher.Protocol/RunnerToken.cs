@@ -21,14 +21,16 @@ public static class RunnerLayout
     /// Ubuntu 24.04 guest with HOME set and the directory absent, which is what any new server host
     /// looks like.</para>
     ///
-    /// <para>So: take the platform answer when it gives one, then XDG, then ~/.local/share by hand.
-    /// The result is asserted absolute rather than trusted, because the failure this exists to prevent
-    /// is silent.</para></summary>
+    /// <para>Use <c>DoNotVerify</c> (so .NET returns the XDG path without touching disk or throwing on a
+    /// non-writable home directory for a service account), then fall back to XDG / ~/.local/share by
+    /// hand and assert the result is rooted.</para></summary>
     public static string DefaultDataRoot
     {
         get
         {
-            var baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var baseDir = Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolderOption.DoNotVerify);
 
             if (string.IsNullOrEmpty(baseDir) && !OperatingSystem.IsWindows())
             {

@@ -26,4 +26,80 @@ public static class IoRetry
             }
         }
     }
+
+    /// <summary>Atomically replace <paramref name="destinationDir"/> with <paramref name="sourceDir"/>
+    /// by moving any existing destination aside to a sibling <c>.old-&lt;guid&gt;</c> directory first,
+    /// moving the replacement in, and deleting the backup afterwards. If the replacement move fails, the
+    /// backup is restored so the previous install is never destroyed.</summary>
+    internal static async Task ReplaceDirectoryAsync(string sourceDir, string destinationDir, CancellationToken ct)
+    {
+        var fullDest = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationDir));
+        string? backup = null;
+        if (Directory.Exists(fullDest))
+        {
+            backup = fullDest + ".old-" + Guid.NewGuid().ToString("N");
+            await RunAsync(() => Directory.Move(fullDest, backup), ct);
+        }
+
+        try
+        {
+            await RunAsync(() => Directory.Move(sourceDir, fullDest), ct);
+        }
+        catch
+        {
+            if (backup is not null && Directory.Exists(backup) && !Directory.Exists(fullDest))
+            {
+                try { await RunAsync(() => Directory.Move(backup, fullDest), CancellationToken.None); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            throw;
+        }
+
+        if (backup is not null && Directory.Exists(backup))
+        {
+            try { await RunAsync(() => Directory.Delete(backup, recursive: true), CancellationToken.None); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Clear read-only attributes on files and directories under <paramref name="dir"/>
+    /// (including <paramref name="dir"/> itself) before deleting recursively with retry. Git marks loose
+    /// objects read-only and Windows refuses to delete read-only files or directories.</summary>
+    internal static async Task DeleteTreeAsync(string dir, CancellationToken ct)
+    {
+        if (!Directory.Exists(dir))
+            return;
+
+        ClearReadOnlyAttributes(dir);
+        await RunAsync(() =>
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }, ct);
+    }
+
+    internal static void ClearReadOnlyAttributes(string dir)
+    {
+        if (!Directory.Exists(dir))
+            return;
+
+        foreach (var entry in Directory.EnumerateFileSystemEntries(dir, "*", SearchOption.AllDirectories))
+        {
+            try
+            {
+                var attrs = File.GetAttributes(entry);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        try
+        {
+            var rootAttrs = File.GetAttributes(dir);
+            if ((rootAttrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(dir, rootAttrs & ~FileAttributes.ReadOnly);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
 }

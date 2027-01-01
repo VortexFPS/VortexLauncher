@@ -102,15 +102,17 @@ public sealed class DownloadService(HttpClient http, DownloadOptions? options = 
             if (actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
                 return;
 
-            File.Delete(destPath);
+            await IoRetry.RunAsync(() => { if (File.Exists(destPath)) File.Delete(destPath); }, ct);
             if (resumed && !restartedFromZero)
             {
                 restartedFromZero = true; // the partial file was the suspect; one clean run settles it
                 continue;
             }
+            var expectedShort = expectedSha256.Length > 12 ? expectedSha256[..12] + "…" : expectedSha256;
+            var actualShort = actual.Length > 12 ? actual[..12] + "…" : actual;
             throw new InvalidOperationException(
                 $"checksum mismatch for {Path.GetFileName(destPath)} " +
-                $"(expected {expectedSha256[..12]}…, got {actual[..12]}…) — download discarded, try again");
+                $"(expected {expectedShort}, got {actualShort}) — download discarded, try again");
         }
     }
 
@@ -124,7 +126,7 @@ public sealed class DownloadService(HttpClient http, DownloadOptions? options = 
         var have = File.Exists(destPath) ? new FileInfo(destPath).Length : 0;
         if (have > expectedSize && expectedSize > 0)
         {
-            File.Delete(destPath); // stale junk from some other release — start over
+            await IoRetry.RunAsync(() => { if (File.Exists(destPath)) File.Delete(destPath); }, ct); // stale junk from some other release — start over
             have = 0;
         }
         if (expectedSize > 0 && have == expectedSize)
@@ -139,11 +141,21 @@ public sealed class DownloadService(HttpClient http, DownloadOptions? options = 
         {
             // The partial file is at or past the end of what the server has (only possible with no
             // expected size). Drop it; the retry starts clean.
-            File.Delete(destPath);
+            await IoRetry.RunAsync(() => { if (File.Exists(destPath)) File.Delete(destPath); }, ct);
             throw new HttpRequestException("server rejected the resume offset", null, resp.StatusCode);
         }
         if (have > 0 && resp.StatusCode != HttpStatusCode.PartialContent)
             have = 0; // server ignored the Range — restart from scratch
+        else if (have > 0 && resp.StatusCode == HttpStatusCode.PartialContent
+                 && resp.Content.Headers.ContentRange is { HasRange: true } contentRange
+                 && contentRange.From != have)
+        {
+            if (contentRange.From == 0)
+                have = 0; // proxy/server returned from byte 0 despite 206 — overwrite cleanly from start
+            else
+                throw new IOException(
+                    $"server returned Content-Range starting at {contentRange.From} instead of requested offset {have}");
+        }
         resp.EnsureSuccessStatusCode();
 
         Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);

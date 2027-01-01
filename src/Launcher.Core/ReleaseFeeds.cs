@@ -134,9 +134,18 @@ public sealed partial class GitHubApiFeed(
                     && key == _platformKey))
                 continue;
 
+            var sigAsset = release.Assets.FirstOrDefault(a => a.Name == SignatureAsset);
+            var manifestAsset = release.Assets.FirstOrDefault(a => a.Name == ManifestAsset);
+
+            // A release whose manifest or signature asset is still uploading (state: "starter") is
+            // mid-publish: skip it rather than treating it as unsigned or throwing a tamper error.
+            if ((sigAsset is not null && !IsUploaded(sigAsset))
+                || (manifestAsset is not null && !IsUploaded(manifestAsset)))
+                continue;
+
             ReleaseManifest manifest;
-            if (_policy != ManifestSignaturePolicy.Off && release.Assets.Any(a => a.Name == SignatureAsset))
-                manifest = await FetchSignedAsync(release, ct);
+            if (_policy != ManifestSignaturePolicy.Off && sigAsset is not null)
+                manifest = await FetchSignedAsync(release, manifestAsset, sigAsset, ct);
             else
             {
                 ReleaseSigning.EnsureUnsignedFeedAllowed(_policy, $"{Name}, {release.TagName}");
@@ -154,16 +163,16 @@ public sealed partial class GitHubApiFeed(
     /// to match the release it was attached to. Otherwise the signed file of an older build could be
     /// attached to a newer tag and still pass. A listed file that then fails to download throws
     /// <see cref="HttpRequestException"/>: "could not check" must not read as "not signed".</summary>
-    private async Task<ReleaseManifest> FetchSignedAsync(ApiRelease release, CancellationToken ct)
+    private async Task<ReleaseManifest> FetchSignedAsync(
+        ApiRelease release, ApiAsset? manifestAsset, ApiAsset signatureAsset, CancellationToken ct)
     {
         var name = $"{ManifestAsset} of {release.TagName}";
-        if (release.Assets.FirstOrDefault(a => a.Name == ManifestAsset) is not { } manifestAsset)
+        if (manifestAsset is null || !IsUploaded(manifestAsset))
             throw new ManifestSignatureException(
                 $"{release.TagName} publishes a signature but not the {ManifestAsset} it signs.");
 
         var published = await http.GetByteArrayAsync(manifestAsset.BrowserDownloadUrl, ct);
-        var signature = await http.GetStringAsync(
-            release.Assets.First(a => a.Name == SignatureAsset).BrowserDownloadUrl, ct);
+        var signature = await http.GetStringAsync(signatureAsset.BrowserDownloadUrl, ct);
         var status = ReleaseSigning.Check(_policy, published, signature, name, trustedKeys);
 
         var manifest = ManifestFeed.ParsePublished(published);

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+
 namespace Launcher.Core.Signing;
 
 /// <summary>BLAKE2b-512 (RFC 7693), unkeyed, one-shot.
@@ -64,7 +66,7 @@ public static class Blake2b
 
         var digest = new byte[DigestBytes];
         for (var i = 0; i < 8; i++)
-            BitConverter.TryWriteBytes(digest.AsSpan(i * 8), h[i]); // little-endian on every target we ship
+            BinaryPrimitives.WriteUInt64LittleEndian(digest.AsSpan(i * 8), h[i]);
         return digest;
     }
 
@@ -72,7 +74,7 @@ public static class Blake2b
     {
         Span<ulong> m = stackalloc ulong[16];
         for (var i = 0; i < 16; i++)
-            m[i] = BitConverter.ToUInt64(block[(i * 8)..]);
+            m[i] = BinaryPrimitives.ReadUInt64LittleEndian(block[(i * 8)..]);
 
         Span<ulong> v = stackalloc ulong[16];
         for (var i = 0; i < 8; i++)

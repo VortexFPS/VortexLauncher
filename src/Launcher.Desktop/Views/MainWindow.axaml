@@ -6,140 +6,246 @@
         x:Class="Launcher.Desktop.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Vortex Arena Launcher"
+        Icon="/Assets/app-icon.png"
         Width="860" Height="600" MinWidth="680" MinHeight="500"
         WindowStartupLocation="CenterScreen"
-        Background="#0d1017">
+        Background="#0b0f17">
 
-  <!-- On the window size above: it is set for the Settings sheet, not for this screen. Both sheets
-       render inside a ScrollViewer, so a short window never clipped them — it just meant Settings
-       opened already scrolling, with five sections, the relocation confirmation and the Save button
-       sharing about 430px. The extra height is what fixes that; the extra width keeps the sidebar
-       and the notes pane from tightening as the sheets widen with it. -->
+  <Window.Styles>
+    <Style Selector="TextBlock.status-line">
+      <Setter Property="Foreground" Value="#8594ad"/>
+    </Style>
+    <Style Selector="TextBlock.status-line.error">
+      <Setter Property="Foreground" Value="#ff8787"/>
+    </Style>
+  </Window.Styles>
+
   <Panel>
-    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="24">
+    <Grid RowDefinitions="Auto,Auto,*,Auto,Auto" Margin="24,20,24,20">
 
-      <!-- header -->
-      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12">
-          <TextBlock Text="VORTEX ARENA" FontSize="28" FontWeight="Black" Foreground="#7fd4ff"/>
-          <TextBlock Text="launcher" FontSize="28" FontWeight="Thin" Foreground="#5a6478"/>
+      <!-- ── 0. Branded Header ──────────────────────────────────────────────────────────────── -->
+      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,18">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <Border CornerRadius="8" ClipToBounds="True" Width="32" Height="32"
+                  VerticalAlignment="Center">
+            <Image Source="/Assets/app-icon.png" Width="32" Height="32"/>
+          </Border>
+          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <TextBlock Text="VORTEX ARENA" FontSize="22" FontWeight="Black" Foreground="#f1f5fb"
+                       LetterSpacing="0.8" VerticalAlignment="Center"/>
+            <Border Background="#14243a" BorderBrush="#1f3b5c" BorderThickness="1"
+                    CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+              <TextBlock Text="LAUNCHER" FontSize="10" FontWeight="Bold" Foreground="#58b4ff"
+                         LetterSpacing="1"/>
+            </Border>
+          </StackPanel>
         </StackPanel>
+
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-          <Button Content="Build from source" Command="{Binding OpenSourceBuildCommand}"
-                  Padding="14,6"/>
-          <Button Content="Settings" Command="{Binding OpenSettingsCommand}" Padding="14,6"/>
+          <Button Classes="secondary" Content="Build from source"
+                  Command="{Binding OpenSourceBuildCommand}" Padding="14,7" FontSize="12"/>
+          <Button Classes="secondary" Content="Settings"
+                  Command="{Binding OpenSettingsCommand}" Padding="14,7" FontSize="12"/>
         </StackPanel>
       </Grid>
 
-      <!-- The update banner. Separate from the status line below because that line is rewritten by
-           every download tick, and a "there is a new version" notice has to outlive that. -->
-      <Border Grid.Row="1" IsVisible="{Binding BannerVisible}" Margin="0,0,0,14"
-              Background="#1d2f45" BorderBrush="#2a72b5" BorderThickness="1" CornerRadius="8"
-              Padding="14,10">
-        <Grid ColumnDefinitions="*,Auto">
-          <TextBlock Grid.Column="0" Text="{Binding BannerText}" Foreground="#cfe4f7"
-                     TextWrapping="Wrap" VerticalAlignment="Center"/>
-          <Button Grid.Column="1" Content="Dismiss" Command="{Binding DismissBannerCommand}"
-                  Padding="12,4" Background="Transparent" Foreground="#8fb6dd"/>
-        </Grid>
-      </Border>
+      <!-- ── 1. Notices (LocationWarning + Update Banner) ───────────────────────────────────── -->
+      <StackPanel Grid.Row="1">
+        <!-- macOS App Translocation warning (non-dismissable) -->
+        <Border IsVisible="{Binding LocationWarning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                Margin="0,0,0,14" Background="#2b2212" BorderBrush="#d29922" BorderThickness="1"
+                CornerRadius="8" Padding="14,10">
+          <TextBlock Text="{Binding LocationWarning}" Foreground="#f6dfb0" FontSize="12"
+                     TextWrapping="Wrap"/>
+        </Border>
 
-      <!-- body: install state | release notes -->
-      <Grid Grid.Row="2" ColumnDefinitions="260,16,*">
-        <StackPanel Grid.Column="0" Spacing="10">
-          <Border Background="#161b26" CornerRadius="8" Padding="14">
-            <StackPanel Spacing="4">
-              <TextBlock Text="INSTALLED" FontSize="11" Foreground="#5a6478" FontWeight="Bold"/>
-              <TextBlock Text="{Binding InstalledText}" FontSize="18" Foreground="#e8ecf4"/>
+        <!-- Update banner (survives progress status ticks) -->
+        <Border IsVisible="{Binding BannerVisible}" Margin="0,0,0,14"
+                Background="#14243a" BorderBrush="#1d9bf1" BorderThickness="1" CornerRadius="8"
+                Padding="14,10">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0" Text="{Binding BannerText}" Foreground="#dceeff"
+                       FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            <Button Grid.Column="1" Classes="ghost" Content="Dismiss"
+                    Command="{Binding DismissBannerCommand}" Padding="10,4" FontSize="12"/>
+          </Grid>
+        </Border>
+      </StackPanel>
+
+      <!-- ── 2. Body: Left Sidebar (236px) | Release Notes ──────────────────────────────────── -->
+      <Grid Grid.Row="2" ColumnDefinitions="236,16,*">
+
+        <!-- Left Sidebar -->
+        <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*,Auto">
+
+          <!-- INSTALLED card -->
+          <Border Grid.Row="0" Background="#131924" BorderBrush="#243044" BorderThickness="1"
+                  CornerRadius="10" Padding="14" Margin="0,0,0,10">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                  <!-- Status accent dot -->
+                  <Panel Width="8" Height="8" VerticalAlignment="Center">
+                    <Border IsVisible="{Binding InstalledDotGreen}" Width="8" Height="8"
+                            CornerRadius="4" Background="#2ea043"/>
+                    <Border IsVisible="{Binding InstalledDotBlue}" Width="8" Height="8"
+                            CornerRadius="4" Background="#1d9bf1"/>
+                    <Border IsVisible="{Binding InstalledDotMuted}" Width="8" Height="8"
+                            CornerRadius="4" Background="#4b5870"/>
+                  </Panel>
+                  <TextBlock Text="INSTALLED" FontSize="10" Foreground="#8594ad"
+                             FontWeight="Bold" LetterSpacing="0.8"/>
+                </StackPanel>
+
+                <Border Grid.Column="2" IsVisible="{Binding IsSourceBuildInstalled}"
+                        Background="#152b22" BorderBrush="#286646" BorderThickness="1"
+                        CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                  <TextBlock Text="SOURCE" FontSize="9" FontWeight="Bold" Foreground="#6ee08d"
+                             LetterSpacing="0.6"/>
+                </Border>
+              </Grid>
+
+              <TextBlock Text="{Binding InstalledText}" FontSize="17" FontWeight="SemiBold"
+                         Foreground="#eef2f8" TextTrimming="CharacterEllipsis"
+                         ToolTip.Tip="{Binding InstalledText}"/>
+              <TextBlock Text="{Binding InstalledSubText}" FontSize="11" Foreground="#8594ad"
+                         TextWrapping="Wrap"/>
+
+              <!-- Quick links when installed -->
+              <WrapPanel Orientation="Horizontal" Margin="0,4,0,0"
+                         IsVisible="{Binding HasInstalled}">
+                <Button Classes="ghost" Content="Open folder"
+                        Command="{Binding OpenInstalledFolderCommand}"
+                        Padding="8,3" FontSize="11" Margin="-8,0,4,0"/>
+                <Button Classes="ghost" Content="Switch to release"
+                        Command="{Binding SwitchToReleaseCommand}"
+                        IsVisible="{Binding ShowSwitchToRelease}"
+                        Padding="8,3" FontSize="11" Foreground="#58b4ff"/>
+              </WrapPanel>
             </StackPanel>
           </Border>
-          <Border Background="#161b26" CornerRadius="8" Padding="14">
-            <StackPanel Spacing="4">
-              <TextBlock Text="LATEST" FontSize="11" Foreground="#5a6478" FontWeight="Bold"/>
-              <TextBlock Text="{Binding LatestText}" FontSize="18" Foreground="#e8ecf4"/>
-              <TextBlock Text="{Binding ChannelText}" FontSize="11" Foreground="#5a6478"
+
+          <!-- LATEST card -->
+          <Border Grid.Row="1" Background="#131924" BorderBrush="#243044" BorderThickness="1"
+                  CornerRadius="10" Padding="14" Margin="0,0,0,10">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="LATEST" FontSize="10" Foreground="#8594ad"
+                           FontWeight="Bold" LetterSpacing="0.8" VerticalAlignment="Center"/>
+                <Panel Grid.Column="1" VerticalAlignment="Center">
+                  <Border IsVisible="{Binding IsBetaChannel}" Background="#14243a"
+                          BorderBrush="#22446d" BorderThickness="1" CornerRadius="4" Padding="6,1">
+                    <TextBlock Text="{Binding ChannelBadgeText}" FontSize="9" FontWeight="Bold"
+                               Foreground="#58b4ff" LetterSpacing="0.6"/>
+                  </Border>
+                  <Border IsVisible="{Binding !IsBetaChannel}" Background="#13291d"
+                          BorderBrush="#255a38" BorderThickness="1" CornerRadius="4" Padding="6,1">
+                    <TextBlock Text="{Binding ChannelBadgeText}" FontSize="9" FontWeight="Bold"
+                               Foreground="#6ee08d" LetterSpacing="0.6"/>
+                  </Border>
+                </Panel>
+              </Grid>
+
+              <TextBlock Text="{Binding LatestText}" FontSize="17" FontWeight="SemiBold"
+                         Foreground="#eef2f8" TextTrimming="CharacterEllipsis"/>
+              <TextBlock Text="{Binding ChannelText}" FontSize="11" Foreground="#8594ad"
                          TextWrapping="Wrap"/>
             </StackPanel>
           </Border>
-        </StackPanel>
 
-        <Border Grid.Column="2" Background="#161b26" CornerRadius="8" Padding="14">
+          <!-- Subtle Build from Source tip card anchoring bottom of sidebar -->
+          <Border Grid.Row="3" Background="#101621" BorderBrush="#1d2738" BorderThickness="1"
+                  CornerRadius="10" Padding="12,11">
+            <StackPanel Spacing="5">
+              <TextBlock Text="BUILD FROM SOURCE" FontSize="10" Foreground="#8594ad"
+                         FontWeight="Bold" LetterSpacing="0.8"/>
+              <TextBlock Text="Compile any branch or commit locally with automatic pinned engine setup."
+                         FontSize="11" Foreground="#8594ad" TextWrapping="Wrap" LineHeight="16"/>
+              <Button Classes="ghost" Content="Open source builder →"
+                      Command="{Binding OpenSourceBuildCommand}"
+                      HorizontalAlignment="Left" Padding="6,3" Margin="-6,2,0,0"
+                      FontSize="11" Foreground="#58b4ff"/>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Release Notes Card -->
+        <Border Grid.Column="2" Background="#131924" BorderBrush="#243044" BorderThickness="1"
+                CornerRadius="10" Padding="16,14">
           <Grid RowDefinitions="Auto,*">
-            <TextBlock Grid.Row="0" Text="{Binding NotesTitle}" FontSize="11"
-                       Foreground="#5a6478" FontWeight="Bold" Margin="0,0,0,8"/>
-            <!-- Horizontal scrolling stays off so paragraphs wrap to the pane instead of the pane
-                 growing to fit a long line the release body chose. -->
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,10">
+              <TextBlock Grid.Column="0" Text="{Binding NotesTitle}" FontSize="12"
+                         Foreground="#c5cedd" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              <Border Grid.Column="2"
+                      IsVisible="{Binding NotesVersionBadge, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                      Background="#1a2232" BorderBrush="#243044" BorderThickness="1"
+                      CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding NotesVersionBadge}" FontSize="10" FontWeight="SemiBold"
+                           Foreground="#8594ad"/>
+              </Border>
+            </Grid>
+
             <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-              <c:MarkdownView Markdown="{Binding NotesText}"/>
+              <!-- Right padding keeps the vertical scrollbar from ever overlapping release text -->
+              <Border Padding="0,0,14,0">
+                <c:MarkdownView Markdown="{Binding NotesText}"/>
+              </Border>
             </ScrollViewer>
           </Grid>
         </Border>
       </Grid>
 
-      <!-- progress + status -->
+      <!-- ── 3. Progress + Status + Self-Update Line ────────────────────────────────────────── -->
       <StackPanel Grid.Row="3" Spacing="6" Margin="0,14,0,10">
         <ProgressBar Value="{Binding Progress}" Maximum="100"
-                     IsVisible="{Binding ProgressVisible}" Height="6" CornerRadius="3"/>
-        <TextBlock Text="{Binding StatusText}" Foreground="#8892a6" FontSize="12"
-                   TextWrapping="Wrap"/>
+                     IsVisible="{Binding ProgressVisible}" Height="5" CornerRadius="3"/>
+        <TextBlock Text="{Binding StatusText}" Classes="status-line"
+                   Classes.error="{Binding StatusIsError}"
+                   FontSize="12" TextWrapping="Wrap"/>
 
-        <!-- The launcher's own update, kept away from the game's controls: they update on separate
-             trains and conflating them is how a player ends up pressing Update expecting a game. -->
         <StackPanel Orientation="Horizontal" Spacing="10"
                     IsVisible="{Binding SelfUpdateText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
-          <TextBlock Text="{Binding SelfUpdateText}" Foreground="#5a6478" FontSize="11"
+          <TextBlock Text="{Binding SelfUpdateText}" Foreground="#8594ad" FontSize="11"
                      VerticalAlignment="Center" TextWrapping="Wrap"/>
-          <Button Content="Download" Command="{Binding DownloadLauncherUpdateCommand}"
+          <Button Classes="secondary" Content="Download"
+                  Command="{Binding DownloadLauncherUpdateCommand}"
                   IsVisible="{Binding LauncherUpdatePending}" Padding="10,2" FontSize="11"/>
-          <Button Content="Restart to finish" Command="{Binding RestartForLauncherUpdateCommand}"
+          <Button Classes="primary" Content="Restart to finish"
+                  Command="{Binding RestartForLauncherUpdateCommand}"
                   IsVisible="{Binding LauncherUpdateReady}" Padding="10,2" FontSize="11"/>
         </StackPanel>
       </StackPanel>
 
-      <!-- actions -->
+      <!-- ── 4. Action Bar ──────────────────────────────────────────────────────────────────── -->
       <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
-        <!-- The downloaded-and-waiting state, which is what the default update mode produces. -->
         <TextBlock Grid.Column="0" Text="{Binding StagedText}" IsVisible="{Binding StagedReady}"
-                   Foreground="#8fd4a0" FontSize="12" VerticalAlignment="Center"
-                   TextWrapping="Wrap" Margin="0,0,12,0"/>
+                   Foreground="#6ee08d" FontSize="12" FontWeight="Medium"
+                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0"/>
 
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
-          <Button Content="Cancel" Command="{Binding CancelCommand}" Padding="16,8"
-                  IsVisible="{Binding Busy}"/>
-          <!-- One button for check / download / swap, because only ever one of the three is the
-               right thing to press and the view model already knows which. Its label comes from
-               PrimaryActionText and its action from PrimaryActionCommand, both resolved from the
-               same state in the same order, so they cannot drift apart. -->
-          <Button Content="{Binding PrimaryActionText}" Command="{Binding PrimaryActionCommand}"
-                  Padding="16,8" Background="#2a72b5" Foreground="White"/>
-          <Button Content="PLAY" Command="{Binding PlayCommand}" Padding="28,8"
-                  FontWeight="Bold" Background="#2f9e44" Foreground="White"/>
+          <Button Classes="danger" Content="Cancel" Command="{Binding CancelCommand}"
+                  Padding="16,9" IsVisible="{Binding Busy}"/>
+          <Button Classes="primary" Content="{Binding PrimaryActionText}"
+                  Command="{Binding PrimaryActionCommand}" Padding="18,9"/>
+          <Button Classes="success" Content="{Binding PlayButtonText}"
+                  Command="{Binding PlayCommand}" Padding="32,9" FontSize="13"/>
         </StackPanel>
       </Grid>
     </Grid>
 
-    <!-- Settings as a sheet over this window rather than a second one: choosing where the game
-         installs reads better with what is installed still on screen behind it.
-
-         The backdrop dismisses the sheet. The handler is in the code-behind rather than a command
-         binding because it has to inspect the pointer event to tell a click on the backdrop from
-         one that bubbled up out of the sheet — see MainWindow.axaml.cs. -->
-    <Border Name="SettingsBackdrop" Background="#f00d1017" IsVisible="{Binding Settings.IsOpen}"
+    <!-- Settings overlay sheet -->
+    <Border Name="SettingsBackdrop" Background="#e8070a10" IsVisible="{Binding Settings.IsOpen}"
             PointerPressed="OnSettingsBackdropPressed">
       <views:SettingsView DataContext="{Binding Settings}"/>
     </Border>
 
-    <!-- Build from source, same sheet treatment as Settings but with NO backdrop dismissal: this one
-         can have a twenty-minute build behind it, and a stray click outside the panel closing the only
-         thing that can cancel it is not a mistake worth leaving available. Close is a button, and it
-         disables itself while a build is running. -->
-    <Border Background="#f00d1017" IsVisible="{Binding SourceBuild.IsOpen}">
+    <!-- Build from Source overlay sheet (no backdrop dismissal to protect running builds) -->
+    <Border Background="#e8070a10" IsVisible="{Binding SourceBuild.IsOpen}">
       <views:SourceBuildView DataContext="{Binding SourceBuild}"/>
     </Border>
 
-    <!-- Over everything, including Settings: this is asked once, before anything has had a chance
-         to notify, so that the first notification a player sees is never one they had no say in. -->
-    <Border Background="#f80d1017" IsVisible="{Binding FirstRun.IsOpen}">
+    <!-- First-run notification prompt overlay -->
+    <Border Background="#f2070a10" IsVisible="{Binding FirstRun.IsOpen}">
       <views:FirstRunView DataContext="{Binding FirstRun}"/>
     </Border>
   </Panel>

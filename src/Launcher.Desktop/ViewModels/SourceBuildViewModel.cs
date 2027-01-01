@@ -6,34 +6,87 @@ using Launcher.Core;
 
 namespace Launcher.Desktop.ViewModels;
 
+/// <summary>Friendly representation of a build preset in the desktop target picker.</summary>
+public sealed record PresetOption(string Id, string Label, bool IsCurrentOs, bool IsDedicated)
+{
+    public override string ToString() => Label;
+}
+
+/// <summary>One prerequisite status pill shown at the top of the Build from Source sheet.</summary>
+public sealed record ToolPill(string Name, bool Ok, string Tooltip)
+{
+    public string DisplayText => Ok ? $"{Name} ✓" : $"{Name} ✕";
+}
+
+public enum BuildStepState
+{
+    Pending,
+    Active,
+    Completed,
+    Failed,
+}
+
+/// <summary>One step in the 7-stage visual source build pipeline.</summary>
+public partial class BuildStepItem : ObservableObject
+{
+    public int Index { get; }
+    public int Number => Index + 1;
+    public string Name { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsPending))]
+    [NotifyPropertyChangedFor(nameof(IsActive))]
+    [NotifyPropertyChangedFor(nameof(IsCompleted))]
+    [NotifyPropertyChangedFor(nameof(IsFailed))]
+    [NotifyPropertyChangedFor(nameof(Glyph))]
+    private BuildStepState _state = BuildStepState.Pending;
+
+    public bool IsPending => State == BuildStepState.Pending;
+    public bool IsActive => State == BuildStepState.Active;
+    public bool IsCompleted => State == BuildStepState.Completed;
+    public bool IsFailed => State == BuildStepState.Failed;
+
+    public string Glyph => State switch
+    {
+        BuildStepState.Completed => "✓",
+        BuildStepState.Active => "●",
+        BuildStepState.Failed => "✕",
+        _ => Number.ToString(),
+    };
+
+    public BuildStepItem(int index, string name)
+    {
+        Index = index;
+        Name = name;
+    }
+}
+
 /// <summary>Building the game from a git checkout, from the launcher window.
 ///
 /// This is the same <see cref="SourceProvider"/> the CLI's `vortex source build` drives, over the same
-/// <see cref="SourceStore"/>, so a source configured here is the one the CLI sees and the reverse. That
-/// was the point of putting it here rather than giving the window its own idea of what a source is: two
-/// stores would disagree the first time anyone used both.
+/// <see cref="SourceStore"/>, so a source configured here is the one the CLI sees and the reverse.
 ///
 /// <para><b>A build never becomes the installed game on its own.</b> It lands in the build store and
-/// stops there, and "Use this build" is a second, deliberate press. That is the rule the whole update
-/// flow is written around (ADR-0015 §6) and a locally compiled build has no claim to an exception —
-/// especially not this one, which an operator may well be running to test a branch they do not want to
-/// be left on.</para></summary>
+/// stops there, and "Use this build" is a second, deliberate press. Dedicated server builds are
+/// refused for PLAY pinning with a clear explanation, because they run headless via the CLI.</para></summary>
 public partial class SourceBuildViewModel : ObservableObject
 {
-    /// <summary>Log lines retained. Bounded because a twenty-minute export writes more than a window
-    /// needs to hold; the tail is the useful part, and a failure's last lines are also lifted into
-    /// <see cref="StatusDetail"/> because SourceProvider puts them in the exception.</summary>
+    /// <summary>InstallService takes an IDownloader for release installs, but SourceBuildViewModel
+    /// only ever calls Pin() (local disk only). Avoiding an unused HttpClient keeps startup/memory lean.</summary>
+    private sealed class NoopDownloader : IDownloader
+    {
+        public Task DownloadAsync(string url, string destPath, long expectedSize, string? expectedSha256,
+            IProgress<double>? progress, CancellationToken ct) =>
+            throw new NotSupportedException("SourceBuildViewModel never downloads release archives.");
+    }
+
+    private static readonly NoopDownloader UnusedDownloader = new();
     private const int MaxLogLines = 500;
-
-    /// <summary>How often the log view is refreshed while lines are pouring in. Rebuilding a 500-line
-    /// string on every line during an MSBuild burst is work the UI thread does instead of drawing;
-    /// coalescing to this makes it one rebuild per frame-ish, and nothing scrolls faster than a reader.</summary>
     private const long LogPublishIntervalMs = 120;
+    private const string DefaultRepo = $"{LauncherConfig.RepoUrl}.git";
 
-    /// <summary>Only here to satisfy InstallService, which takes a downloader because its other job is
-    /// installing releases. Nothing on this screen downloads: the one call made of it is Pin, which
-    /// rewrites current.json and touches the network never.</summary>
-    private readonly HttpClient _http = LauncherHttp.Create();
+    private static readonly string[] StepNames =
+        ["Source", "Engine", "Build", "Export", "Verify", "Maps", "Package"];
 
     private readonly Queue<string> _lines = new();
     private readonly DispatcherTimer _ticker;
@@ -47,54 +100,64 @@ public partial class SourceBuildViewModel : ObservableObject
     private BuildRecord? _built;
     private DateTimeOffset _startedAt;
     private long _lastPublishedAt;
+    private int _highestPhaseStep = -1;
+    private bool _lastOperationWasCheck;
+    private bool _syncingPreset;
 
     [ObservableProperty] private bool _isOpen;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(BuildCommand))]
     [NotifyCanExecuteChangedFor(nameof(CheckCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CleanCheckoutCommand))]
+    [NotifyPropertyChangedFor(nameof(ActiveBuildSummary))]
+    [NotifyPropertyChangedFor(nameof(HasCheckout))]
     private string _sourceName = "game";
 
-    /// <summary>The picker's selection, deliberately a different property from <see cref="SourceName"/>.
-    ///
-    /// A ComboBox with SelectedItem bound two-way writes null back the moment the bound value is not in
-    /// its list — which is every keystroke of a name that does not exist yet, and that is precisely the
-    /// case that creates a source. Two controls writing one property would make typing a new name clear
-    /// the box it was being typed into.</summary>
+    /// <summary>The saved profile picker's selection, separate from <see cref="SourceName"/> so typing
+    /// a new profile name does not get cleared by ComboBox selection sync.</summary>
     [ObservableProperty] private string? _pickedSource;
 
-    [ObservableProperty] private string _repo = $"{LauncherConfig.RepoUrl}.git";
-    [ObservableProperty] private string _reference = "main";
+    [ObservableProperty] private string _repo = DefaultRepo;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActiveBuildSummary))]
+    private string _reference = "main";
+
     [ObservableProperty] private string _godotPath = "";
 
-    /// <summary>On by default: a build with no maps starts and then finds nothing to load, which reads
-    /// as a broken game rather than an incomplete build. Off is for a checkout that already has them.</summary>
+    /// <summary>On by default: a build with no maps starts and finds nothing to load.</summary>
     [ObservableProperty] private bool _fetchMaps = true;
 
-    [ObservableProperty] private string _selectedPreset = SourceProvider.DefaultPreset();
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ActiveBuildSummary))]
+    [NotifyPropertyChangedFor(nameof(PresetNotice))]
+    private string _selectedPreset = SourceProvider.DefaultClientPreset();
 
-    // ---- status ------------------------------------------------------------------------------------
-    //
-    // Four properties rather than one status string, because a build runs for tens of minutes and the
-    // three questions a person asks of it are different: is it alive, how long has it been, and what is
-    // it doing. One line that answers all three by being overwritten answers none of them well — and the
-    // outcome, which is the only part worth reading twice, gets scrolled away by the next progress tick.
+    [ObservableProperty] private PresetOption _selectedPresetOption;
 
-    /// <summary>Running / Succeeded / Failed / Cancelled, or empty before the first run.</summary>
-    [ObservableProperty] private string _statusHeadline = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AdvancedToggleLabel))]
+    private bool _showAdvanced;
 
-    /// <summary>The outcome, or the reason for it. Survives until the next run: this is the part someone
-    /// reads after looking away for twenty minutes.</summary>
+    public string AdvancedToggleLabel => ShowAdvanced ? "Advanced options ▴" : "Advanced options ▾";
+
+    // ---- status & progress -------------------------------------------------------------------------
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatus))]
+    private string _statusHeadline = "";
+
     [ObservableProperty] private string _statusDetail = "";
-
-    /// <summary>The most recent line the toolchain printed, so a quiet export still looks alive.</summary>
     [ObservableProperty] private string _currentActivity = "";
-
-    /// <summary>mm:ss since the build started, ticking.</summary>
     [ObservableProperty] private string _elapsed = "";
 
     [ObservableProperty] private bool _succeeded;
     [ObservableProperty] private bool _failed;
+
+    [ObservableProperty] private bool _pipelineVisible;
+    [ObservableProperty] private double _buildProgress;
+    [ObservableProperty] private bool _isProgressIndeterminate;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(BuildCommand))]
@@ -102,53 +165,167 @@ public partial class SourceBuildViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
     [NotifyCanExecuteChangedFor(nameof(CloseCommand))]
     [NotifyCanExecuteChangedFor(nameof(UseBuildCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RetryCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CleanCheckoutCommand))]
+    [NotifyCanExecuteChangedFor(nameof(BrowseGodotCommand))]
+    [NotifyPropertyChangedFor(nameof(HasStatus))]
+    [NotifyPropertyChangedFor(nameof(ShowRetry))]
     private bool _busy;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(UseBuildCommand))]
     private bool _builtReady;
 
-    /// <summary>The log as one string rather than a list of lines, so it can be selected across lines
-    /// and copied. A per-line ItemsControl looked the same and could not be selected at all, which made
-    /// the one thing anybody wants from a failed build — the error text — impossible to get out.</summary>
     [ObservableProperty] private string _logText = "";
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyLogCommand))]
     private bool _hasLog;
 
-    public IReadOnlyList<string> Presets { get; } = SourceProvider.KnownPresets;
+    [ObservableProperty] private string _copyLogLabel = "Copy log";
 
-    /// <summary>Names already configured, so the window offers what exists instead of asking the
-    /// operator to remember it.</summary>
+    public bool HasStatus => Busy || !string.IsNullOrEmpty(StatusHeadline);
+    public bool ShowRetry => Failed && !Busy;
+    public bool HasKnownSources => KnownSources.Count > 0;
+
+    public bool HasCheckout
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(SourceName))
+                return false;
+            try
+            {
+                return Directory.Exists(_provider.CheckoutFor(SourceName));
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+        }
+    }
+
+    public string ActiveBuildSummary
+    {
+        get
+        {
+            var refLabel = string.IsNullOrWhiteSpace(Reference) ? "main" : Reference.Trim();
+            var targetLabel = SelectedPresetOption?.Label ?? SelectedPreset;
+            var verb = _lastOperationWasCheck ? "Checking" : "Building";
+            return $"{verb} {refLabel} · {targetLabel} · {SourceName}";
+        }
+    }
+
+    public string PresetNotice
+    {
+        get
+        {
+            var opt = SelectedPresetOption;
+            if (opt is null)
+                return "";
+            if (!opt.IsCurrentOs)
+                return "Cross-OS exports are blocked (ADR-0014) — build this preset on its target operating system.";
+            if (opt.IsDedicated)
+                return "Dedicated server build: runs headless via the vortex CLI and won't launch from the desktop PLAY button.";
+            return "";
+        }
+    }
+
+    public IReadOnlyList<string> Presets { get; } = SourceProvider.KnownPresets;
+    public IReadOnlyList<PresetOption> PresetOptions { get; }
+    public IReadOnlyList<BuildStepItem> PipelineSteps { get; }
+    public ObservableCollection<ToolPill> ToolPills { get; } = [];
     public ObservableCollection<string> KnownSources { get; } = [];
 
     /// <summary>Set by the view: only it can reach the TopLevel that owns the clipboard.</summary>
     public Func<string, Task>? CopyToClipboard { get; set; }
 
-    /// <summary>Set by the window: whether the game this launcher started is still running. Pinning a
-    /// build rewrites current.json and the running game is reading files out of the build it points
-    /// at, which is the same refusal <c>ApplyStaged</c> makes for a downloaded release.</summary>
+    /// <summary>Set by the view: lets the user browse for a custom Godot editor binary.</summary>
+    public Func<string?, Task<string?>>? PickGodotFileAsync { get; set; }
+
+    /// <summary>Set by the window: whether the game this launcher started is still running.</summary>
     public Func<bool>? IsGameRunning { get; set; }
 
-    /// <summary>Raised after "Use this build" has repointed current.json, so the window can re-read
-    /// what is installed rather than being told.</summary>
+    /// <summary>Raised after "Use this build" has repointed current.json.</summary>
     public event Action? Applied;
 
     public SourceBuildViewModel(LauncherPaths paths)
     {
+        PresetOptions = BuildPresetOptions();
+        _selectedPresetOption = FindPresetOption(_selectedPreset);
+        PipelineSteps = StepNames.Select((name, i) => new BuildStepItem(i, name)).ToList();
+
+        KnownSources.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasKnownSources));
+
         Bind(paths);
 
-        // A second, not a frame: this only moves a clock. It exists because the log can be silent for
-        // minutes during an export, and a status area frozen at "02:14" is indistinguishable from a
-        // launcher that has stopped responding.
         _ticker = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _ticker.Tick += (_, _) => Elapsed = Format(DateTimeOffset.UtcNow - _startedAt);
     }
 
-    /// <summary>(Re)bind to an install root. Called when the settings change the root under us: the
-    /// checkouts, the build store and current.json all live under it, so a stale binding here would
-    /// build into one root and pin in another.</summary>
+    private static IReadOnlyList<PresetOption> BuildPresetOptions()
+    {
+        return SourceProvider.KnownPresets
+            .Select(id =>
+            {
+                var key = SourceProvider.PlatformKeyForPreset(id);
+                var isDedicated = key is not null && PlatformKey.Dedicated.Contains(key);
+                var isCurrentOs = SourceProvider.IsPresetForCurrentOs(id);
+                return new PresetOption(id, FriendlyPresetLabel(id), isCurrentOs, isDedicated);
+            })
+            .OrderByDescending(p => p.IsCurrentOs)
+            .ThenBy(p => p.IsDedicated)
+            .ThenBy(p => p.Label, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public static string FriendlyPresetLabel(string preset) => preset switch
+    {
+        "linux-client" => "Linux — Client (playable)",
+        "windows-client" => "Windows — Client (playable)",
+        "macos-client" => "macOS — Client (playable)",
+        "linux-dedicated" => "Linux — Dedicated Server",
+        "windows-dedicated" => "Windows — Dedicated Server",
+        _ => preset,
+    };
+
+    private PresetOption FindPresetOption(string presetId) =>
+        PresetOptions.FirstOrDefault(p => string.Equals(p.Id, presetId, StringComparison.Ordinal))
+        ?? PresetOptions.First();
+
+    partial void OnSelectedPresetChanged(string value)
+    {
+        if (_syncingPreset)
+            return;
+        _syncingPreset = true;
+        try
+        {
+            SelectedPresetOption = FindPresetOption(value);
+        }
+        finally
+        {
+            _syncingPreset = false;
+        }
+    }
+
+    partial void OnSelectedPresetOptionChanged(PresetOption value)
+    {
+        if (_syncingPreset || value is null)
+            return;
+        _syncingPreset = true;
+        try
+        {
+            SelectedPreset = value.Id;
+        }
+        finally
+        {
+            _syncingPreset = false;
+        }
+        OnPropertyChanged(nameof(ActiveBuildSummary));
+        OnPropertyChanged(nameof(PresetNotice));
+    }
+
+    /// <summary>(Re)bind to an install root.</summary>
     [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(_sources), nameof(_provider),
         nameof(_installs), nameof(_builds))]
     public void Bind(LauncherPaths paths)
@@ -156,17 +333,37 @@ public partial class SourceBuildViewModel : ObservableObject
         _sources = new SourceStore(paths);
         _builds = new BuildStore(paths);
         _provider = new SourceProvider(paths, _builds);
-        // The same BuildStore instance the provider stages into, rather than the one InstallService
-        // would construct for itself: Pin looks the build up through it, and a second reader of the
-        // same file is one more thing that can be looking at a stale copy.
-        _installs = new InstallService(paths, new DownloadService(_http), _builds);
+        _installs = new InstallService(paths, UnusedDownloader, _builds);
+        OnPropertyChanged(nameof(HasCheckout));
     }
 
     public void Open()
     {
+        RefreshToolPills();
         RefreshKnownSources();
         LoadSpec(SourceName);
+
+        // Keep Advanced collapsed by default for a clean 1-click experience, unless the user
+        // already has customized repo/name/Godot path configured.
+        ShowAdvanced = !string.Equals(SourceName, "game", StringComparison.Ordinal)
+            || !string.Equals(Repo.Trim(), DefaultRepo, StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrWhiteSpace(GodotPath);
+
+        OnPropertyChanged(nameof(HasCheckout));
+        CleanCheckoutCommand.NotifyCanExecuteChanged();
         IsOpen = true;
+    }
+
+    private void RefreshToolPills()
+    {
+        ToolPills.Clear();
+        foreach (var tool in SourceProvider.InspectTools())
+        {
+            var tip = tool.Ok
+                ? $"{tool.Name}: {tool.Path}"
+                : tool.Problem ?? $"{tool.Name} was not found on PATH.";
+            ToolPills.Add(new ToolPill(tool.Name, tool.Ok, tip));
+        }
     }
 
     private void RefreshKnownSources()
@@ -174,10 +371,9 @@ public partial class SourceBuildViewModel : ObservableObject
         KnownSources.Clear();
         foreach (var spec in _sources.List())
             KnownSources.Add(spec.Name);
+        OnPropertyChanged(nameof(HasKnownSources));
     }
 
-    /// <summary>Fill the form from a stored source, when the typed name names one. Silent when it does
-    /// not: a name that does not exist yet is how a new source gets created, not an error.</summary>
     private void LoadSpec(string name)
     {
         if (_sources.Get(name) is not { } spec)
@@ -185,22 +381,58 @@ public partial class SourceBuildViewModel : ObservableObject
 
         Repo = spec.Repo;
         Reference = spec.Ref;
-        SelectedPreset = spec.Target ?? SourceProvider.DefaultPreset();
+        SelectedPreset = spec.Target ?? SourceProvider.DefaultClientPreset();
         GodotPath = spec.GodotPath ?? "";
     }
 
-    partial void OnSourceNameChanged(string value) => LoadSpec(value);
-
-    /// <summary>Picking an existing source fills the name, and the line above then fills the rest.
-    /// One-way on purpose: the picker is a shortcut into the form, not a mirror of it.</summary>
+    /// <summary>Only explicit selection from the saved-sources dropdown loads stored fields.
+    /// Typing into <see cref="SourceName"/> deliberately does NOT overwrite Repo/Ref/Preset on
+    /// every keystroke.</summary>
     partial void OnPickedSourceChanged(string? value)
     {
         if (value is { Length: > 0 })
+        {
             SourceName = value;
+            LoadSpec(value);
+        }
     }
 
-    /// <summary>The form as a spec. Null, having reported why, when the name is not one that can become
-    /// a directory.</summary>
+    [RelayCommand]
+    private void ToggleAdvanced() => ShowAdvanced = !ShowAdvanced;
+
+    [RelayCommand(CanExecute = nameof(CanEditForm))]
+    private async Task BrowseGodotAsync()
+    {
+        if (PickGodotFileAsync is null)
+            return;
+        if (await PickGodotFileAsync(GodotPath) is { Length: > 0 } picked)
+            GodotPath = picked;
+    }
+
+    private bool CanEditForm() => !Busy;
+
+    [RelayCommand(CanExecute = nameof(CanCleanCheckout))]
+    private void CleanCheckout()
+    {
+        try
+        {
+            _provider.DeleteCheckout(SourceName);
+            OnPropertyChanged(nameof(HasCheckout));
+            CleanCheckoutCommand.NotifyCanExecuteChanged();
+            Succeeded = true;
+            Failed = false;
+            PipelineVisible = false;
+            StatusHeadline = "Checkout cleaned";
+            StatusDetail = $"Deleted local checkout for '{SourceName}'. The next build will clone fresh.";
+        }
+        catch (Exception ex)
+        {
+            Fail($"Couldn't delete checkout: {ex.Message}");
+        }
+    }
+
+    private bool CanCleanCheckout() => !Busy && HasCheckout;
+
     private SourceSpec? CurrentSpec()
     {
         try
@@ -233,24 +465,120 @@ public partial class SourceBuildViewModel : ObservableObject
         };
     }
 
-    // ---- the log -----------------------------------------------------------------------------------
+    // ---- the log & pipeline progress ---------------------------------------------------------------
 
-    private void Append(string line)
+    private void Append(string rawLine)
     {
+        var line = SourceProvider.StripAnsi(rawLine);
         _lines.Enqueue(line);
         while (_lines.Count > MaxLogLines)
             _lines.Dequeue();
 
-        CurrentActivity = line.Trim();
+        var trimmed = line.Trim();
+        if (trimmed.Length > 0)
+            CurrentActivity = trimmed;
 
-        // Coalesced. Publishing every line would rebuild the whole string per line and spend the burst
-        // of an MSBuild run laying out text nobody can read at that speed.
+        if (PipelineVisible && Busy)
+            TryInferPhaseFromLog(trimmed);
+
         var now = Environment.TickCount64;
         if (now - _lastPublishedAt < LogPublishIntervalMs)
             return;
 
         _lastPublishedAt = now;
         PublishLog();
+    }
+
+    internal void ApplyPhaseProgress(SourceBuildProgress progress)
+    {
+        if (progress.StepCount <= 0)
+            return;
+
+        var stepIndex = Math.Clamp(progress.StepIndex, 0, PipelineSteps.Count - 1);
+        if (stepIndex > _highestPhaseStep)
+            _highestPhaseStep = stepIndex;
+
+        for (var i = 0; i < PipelineSteps.Count; i++)
+        {
+            PipelineSteps[i].State = i < stepIndex
+                ? BuildStepState.Completed
+                : i == stepIndex
+                    ? BuildStepState.Active
+                    : BuildStepState.Pending;
+        }
+
+        var total = Math.Max(1, progress.StepCount);
+        BuildProgress = Math.Clamp(((stepIndex + 0.15) / total) * 100.0, 5.0, 96.0);
+        IsProgressIndeterminate = false;
+        StatusHeadline = $"{progress.Phase} ({stepIndex + 1}/{total})";
+
+        var cleanDetail = SourceProvider.StripAnsi(progress.Detail).Trim();
+        if (cleanDetail.Length > 0)
+            CurrentActivity = cleanDetail;
+    }
+
+    private void TryInferPhaseFromLog(string line)
+    {
+        if (string.IsNullOrEmpty(line))
+            return;
+
+        int? inferred = null;
+        if (line.StartsWith("cloning ", StringComparison.OrdinalIgnoreCase)
+            || line.Equals("fetching", StringComparison.OrdinalIgnoreCase))
+            inferred = 0;
+        else if (line.StartsWith("no Godot ", StringComparison.OrdinalIgnoreCase)
+                 || line.StartsWith("godot ", StringComparison.OrdinalIgnoreCase)
+                 || line.Equals("importing resources", StringComparison.OrdinalIgnoreCase)
+                 || line.StartsWith("fetching the pinned ", StringComparison.OrdinalIgnoreCase)
+                 || (line.StartsWith("verifying ", StringComparison.OrdinalIgnoreCase)
+                     && line.Contains("configured to use", StringComparison.OrdinalIgnoreCase)))
+            inferred = 1;
+        else if (line.Equals("dotnet build", StringComparison.OrdinalIgnoreCase))
+            inferred = 2;
+        else if (line.StartsWith("exporting ", StringComparison.OrdinalIgnoreCase))
+            inferred = 3;
+        else if (line.StartsWith("verifying the exported binary", StringComparison.OrdinalIgnoreCase))
+            inferred = 4;
+        else if (line.Equals("fetching compiled maps", StringComparison.OrdinalIgnoreCase))
+            inferred = 5;
+        else if (line.Equals("packaging", StringComparison.OrdinalIgnoreCase)
+                 || line.StartsWith("staged ", StringComparison.OrdinalIgnoreCase))
+            inferred = 6;
+
+        if (inferred is { } step && step > _highestPhaseStep)
+        {
+            ApplyPhaseProgress(new SourceBuildProgress(step, StepNames.Length, StepNames[step], line));
+        }
+    }
+
+    private void ResetPipeline(bool show)
+    {
+        _highestPhaseStep = -1;
+        PipelineVisible = show;
+        BuildProgress = 0;
+        foreach (var step in PipelineSteps)
+            step.State = BuildStepState.Pending;
+    }
+
+    private void CompletePipeline(bool ok)
+    {
+        if (!PipelineVisible)
+            return;
+
+        if (ok)
+        {
+            foreach (var step in PipelineSteps)
+                step.State = BuildStepState.Completed;
+            BuildProgress = 100;
+        }
+        else
+        {
+            var active = PipelineSteps.FirstOrDefault(s => s.State == BuildStepState.Active)
+                         ?? (_highestPhaseStep >= 0 && _highestPhaseStep < PipelineSteps.Count
+                             ? PipelineSteps[_highestPhaseStep]
+                             : PipelineSteps[0]);
+            active.State = BuildStepState.Failed;
+        }
     }
 
     private void PublishLog()
@@ -269,24 +597,34 @@ public partial class SourceBuildViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanCopyLog))]
     private async Task CopyLogAsync()
     {
-        if (CopyToClipboard is { } copy)
-            await copy(LogText);
+        if (CopyToClipboard is not { } copy)
+            return;
+        await copy(LogText);
+        CopyLogLabel = "Copied ✓";
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        CopyLogLabel = "Copy log";
     }
 
     private bool CanCopyLog() => HasLog;
 
     // ---- status ------------------------------------------------------------------------------------
 
-    private void Start(string headline)
+    private void Start(string headline, bool isBuild)
     {
+        _lastOperationWasCheck = !isBuild;
         Busy = true;
         Succeeded = false;
         Failed = false;
         StatusHeadline = headline;
         StatusDetail = "";
         CurrentActivity = "";
+        ResetPipeline(show: isBuild);
+        IsProgressIndeterminate = !isBuild;
+        if (isBuild)
+            ApplyPhaseProgress(new SourceBuildProgress(0, StepNames.Length, StepNames[0], "Preparing source checkout…"));
         _startedAt = DateTimeOffset.UtcNow;
         Elapsed = Format(TimeSpan.Zero);
+        OnPropertyChanged(nameof(ActiveBuildSummary));
         _ticker.Start();
     }
 
@@ -294,20 +632,24 @@ public partial class SourceBuildViewModel : ObservableObject
     {
         _ticker.Stop();
         PublishLog();
+        CompletePipeline(ok);
+        IsProgressIndeterminate = false;
         Busy = false;
         Succeeded = ok;
         Failed = !ok;
         StatusHeadline = headline;
-        StatusDetail = detail;
+        StatusDetail = SourceProvider.StripAnsi(detail);
         CurrentActivity = "";
         Elapsed = Format(DateTimeOffset.UtcNow - _startedAt);
+        OnPropertyChanged(nameof(HasCheckout));
+        CleanCheckoutCommand.NotifyCanExecuteChanged();
     }
 
-    /// <summary>A refusal that never started anything — a bad name, an empty repo.</summary>
     private void Fail(string detail)
     {
+        PipelineVisible = false;
         StatusHeadline = "Can't start";
-        StatusDetail = detail;
+        StatusDetail = SourceProvider.StripAnsi(detail);
         Failed = true;
         Succeeded = false;
     }
@@ -317,8 +659,6 @@ public partial class SourceBuildViewModel : ObservableObject
 
     // ---- commands ----------------------------------------------------------------------------------
 
-    /// <summary>Preflight. Worth its own button because the alternative is learning that this box has
-    /// no Godot twenty minutes into a build that was never going to finish.</summary>
     [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task CheckAsync()
     {
@@ -326,14 +666,17 @@ public partial class SourceBuildViewModel : ObservableObject
             return;
 
         ResetLog();
-        Start("Checking");
+        Start("Checking prerequisites…", isBuild: false);
+
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
+        var token = _cts.Token;
 
         try
         {
-            // Constructed on the UI thread so its callbacks come back to it; Inspect itself runs off
-            // the UI thread because its vx doctor pass can spend a minute building vx's task runner.
             var log = new Progress<string>(Append);
-            var report = await Task.Run(() => _provider.Inspect(spec, log));
+            var report = await _provider.InspectAsync(spec, log, ct: token);
+            token.ThrowIfCancellationRequested();
 
             Append($"checkout   {report.Checkout}");
             Append($"target     {report.Preset} ({report.PlatformKey ?? "unmapped"})");
@@ -354,15 +697,26 @@ public partial class SourceBuildViewModel : ObservableObject
             foreach (var problem in report.Problems)
                 Append(problem);
 
+            RefreshToolPills();
+
             Finish(report.Ready,
                 report.Ready ? "Ready to build" : "Not ready",
                 report.Ready
                     ? "Everything this build needs is present."
-                    : $"{report.Problems.Count} thing(s) to fix — listed at the end of the log.");
+                    : $"{report.Problems.Count} item(s) to fix — listed at the end of the log.");
+        }
+        catch (OperationCanceledException)
+        {
+            Finish(false, "Cancelled", "Preflight check was cancelled.");
         }
         catch (Exception ex)
         {
             Finish(false, "Check failed", ex.Message);
+        }
+        finally
+        {
+            _cts?.Dispose();
+            _cts = null;
         }
     }
 
@@ -372,29 +726,25 @@ public partial class SourceBuildViewModel : ObservableObject
         if (CurrentSpec() is not { } spec)
             return;
 
-        // Saved before the build, not after: the checkout is keyed on the name, so a build that dies
-        // half way still leaves a source the operator can inspect and retry without retyping it.
         _sources.Save(spec);
         RefreshKnownSources();
 
         ResetLog();
-        Start("Building");
+        Start("Building", isBuild: true);
         BuiltReady = false;
         _built = null;
+
+        _cts?.Dispose();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
         try
         {
             var log = new Progress<string>(Append);
+            var phase = new Progress<SourceBuildProgress>(ApplyPhaseProgress);
 
-            // Task.Run around the whole thing, and this is not ceremony. BuildAsync is async but it is
-            // not async all the way down: the editor probe, the engine-pin read, vx's warm-up and above
-            // all Stage — which copies the finished build, some gigabytes of it — are synchronous, and
-            // each await inside resumes on the UI thread. Left alone, the window locks solid for the
-            // length of the copy right at the point the operator is watching for it to finish. The
-            // Progress above still marshals every line back here, so the log keeps flowing.
-            var result = await Task.Run(() => _provider.BuildAsync(spec, FetchMaps, log, token), token);
+            var result = await Task.Run(
+                () => _provider.BuildAsync(spec, FetchMaps, log, phase, token), token);
 
             if (!result.Ok)
             {
@@ -412,15 +762,14 @@ public partial class SourceBuildViewModel : ObservableObject
             _built = result.BuildId is null ? null : _builds.Get(result.BuildId);
             BuiltReady = _built is not null;
 
-            Finish(true, "Built",
+            Finish(true, "Build ready!",
                 BuiltReady
-                    ? $"{result.BuildId} is in the build store. Press Use this build to play it."
-                    : $"Built {result.BuildId}, but it is not readable back out of the build store.");
+                    ? $"{result.BuildId} is ready in the build store. Press Use this build to play it."
+                    : $"Built {result.BuildId}, but it could not be read back from the build store.");
         }
         catch (OperationCanceledException)
         {
-            Finish(false, "Cancelled", "The build was stopped. Its checkout and anything already " +
-                                       "downloaded are kept, so starting again resumes from there.");
+            Finish(false, "Cancelled", "The build was stopped. Its checkout and downloaded files are kept so the next build resumes quickly.");
         }
         catch (Exception ex)
         {
@@ -428,42 +777,66 @@ public partial class SourceBuildViewModel : ObservableObject
         }
         finally
         {
+            _cts?.Dispose();
             _cts = null;
         }
     }
 
-    /// <summary>A name and a repo are the whole precondition; everything else the build reports on
-    /// itself, and a disabled button with no explanation is worse than a build that refuses out loud.</summary>
+    [RelayCommand(CanExecute = nameof(CanRetry))]
+    private Task RetryAsync() => _lastOperationWasCheck ? CheckAsync() : BuildAsync();
+
+    private bool CanRetry() => !Busy && CanStart();
+
     private bool CanStart() => !Busy && !string.IsNullOrWhiteSpace(SourceName);
 
     [RelayCommand(CanExecute = nameof(CanCancel))]
     private void Cancel()
     {
-        StatusHeadline = "Cancelling";
-        _cts?.Cancel();
+        StatusHeadline = "Cancelling…";
+        try { _cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     private bool CanCancel() => Busy;
 
-    /// <summary>Point the launcher at the build that was just compiled. Same refusal as the release
-    /// path: the swap rewrites current.json and the running game is reading out of what it names.</summary>
+    /// <summary>Called on app shutdown so child git/dotnet/godot processes are cancelled instead of
+    /// surviving as orphans after the window closes.</summary>
+    public void CancelIfRunning()
+    {
+        try { _cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>Point the launcher at the build that was just compiled. Refuses dedicated-server
+    /// builds (cannot launch via PLAY) and refuses while the game is running.</summary>
     [RelayCommand(CanExecute = nameof(CanUseBuild))]
     private void UseBuild()
     {
         if (_built is null)
             return;
 
+        if (PlatformKey.Dedicated.Contains(_built.PlatformKey))
+        {
+            StatusHeadline = "Dedicated server build";
+            StatusDetail = "Dedicated server builds run headless via the vortex CLI and cannot be launched from the desktop PLAY button. Pick a client preset to play.";
+            Succeeded = false;
+            Failed = true;
+            return;
+        }
+
         if (IsGameRunning?.Invoke() == true)
         {
-            StatusDetail = "Close Vortex Arena first — this replaces the build it is running from.";
+            StatusDetail = "Close Vortex Arena first — switching replaces the build it is running from.";
             return;
         }
 
         try
         {
             var state = _installs.Pin(_built);
-            StatusHeadline = "Installed";
-            StatusDetail = $"Now on {state.Version} ({_built.Id}).";
+            StatusHeadline = "Build active";
+            StatusDetail = $"Now playing {state.Version} ({_built.Id}).";
+            Succeeded = true;
+            Failed = false;
             BuiltReady = false;
             Applied?.Invoke();
         }
@@ -475,8 +848,14 @@ public partial class SourceBuildViewModel : ObservableObject
 
     private bool CanUseBuild() => BuiltReady && !Busy;
 
-    /// <summary>Closed only while nothing is running: the sheet owns the cancellation token, so
-    /// dismissing it mid-build would leave a Godot export with nothing able to stop it.</summary>
+    /// <summary>Test seam so unit tests can verify <see cref="UseBuildCommand"/> guards without
+    /// running a 20-minute Godot export.</summary>
+    internal void SetBuiltForTest(BuildRecord record)
+    {
+        _built = record;
+        BuiltReady = true;
+    }
+
     [RelayCommand(CanExecute = nameof(CanClose))]
     private void Close() => IsOpen = false;
 

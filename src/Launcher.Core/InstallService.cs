@@ -54,6 +54,10 @@ public sealed record InstalledState(
     /// <summary>The directory under versions/ this marker points at.</summary>
     [JsonIgnore]
     public string Dir => DirName ?? Version;
+
+    /// <summary>True when this active install came from a local source build rather than a published release.</summary>
+    [JsonIgnore]
+    public bool IsSourceBuild => BuildId?.StartsWith("source:", StringComparison.Ordinal) == true;
 }
 
 /// <summary>Game-install lifecycle (ADR-0015 §3/§6): download → verify → extract to staging →
@@ -87,12 +91,39 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
                 return null;
             var state = JsonSerializer.Deserialize<InstalledState>(
                 File.ReadAllText(paths.CurrentJsonPath), ReleaseManifest.JsonOptions);
-            // Trust the marker only if the install it points at is actually on disk.
-            return state is not null && Directory.Exists(GameDirOf(state)) ? state : null;
+            if (state is null)
+                return null;
+            var gameDir = GameDirOf(state);
+            if (!Directory.Exists(gameDir))
+                return null;
+            // Trust the marker only if the install is intact: when files exist in the game dir, at
+            // least one expected executable must be present (catches corrupt/partial directories while
+            // staying compatible with minimal empty-directory fixtures).
+            if (Directory.EnumerateFileSystemEntries(gameDir).Any() && !HasExecutable(state))
+                return null;
+            return state;
         }
         catch (JsonException)
         {
             return null; // corrupt marker = not installed; the next install rewrites it
+        }
+    }
+
+    /// <summary>True when at least one expected game executable for <paramref name="state"/>'s
+    /// platform exists inside <see cref="GameDirOf"/>.</summary>
+    public bool HasExecutable(InstalledState state)
+    {
+        var gameDir = GameDirOf(state);
+        if (!Directory.Exists(gameDir))
+            return false;
+        try
+        {
+            return PlatformKey.ExecutableCandidates(state.PlatformKey)
+                .Any(rel => File.Exists(Path.Combine(gameDir, rel)));
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 
@@ -170,15 +201,13 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
             throw new InvalidOperationException(
                 $"{file.Name} did not contain the expected '{root}/' top-level directory");
 
-        // The swap: everything above verified out-of-tree; one Move flips it live. Retried, because on
-        // Windows a just-extracted tree is routinely held for a moment by Defender or the indexer, and
-        // "access denied" on the last step of a 1.5 GB install is the worst place to fail.
+        // The swap: everything above verified out-of-tree; rename existing live dir aside to .old-<guid>,
+        // move replacement in, then remove the backup (restoring .old on failure). Retried because on
+        // Windows a just-extracted tree is routinely held for a moment by Defender or the indexer.
         progress?.Report(("Installing", 0));
         var versionDir = Path.Combine(paths.VersionsDir, manifest.Version);
-        if (Directory.Exists(versionDir))
-            await IoRetry.RunAsync(() => Directory.Delete(versionDir, recursive: true), ct); // reinstall
-        await IoRetry.RunAsync(() => Directory.Move(extractDir, versionDir), ct);
-        File.Delete(zipPath);
+        await IoRetry.ReplaceDirectoryAsync(extractDir, versionDir, ct);
+        await IoRetry.RunAsync(() => { if (File.Exists(zipPath)) File.Delete(zipPath); }, ct);
 
         return new InstalledState(manifest.Version, layout, platformKey, root, assetsVersion);
     }
@@ -202,6 +231,10 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
             TryDelete(entry);
         }
         foreach (var dir in new DirectoryInfo(paths.AssetStoreDir).EnumerateDirectories("*.staging"))
+            TryDelete(dir);
+        foreach (var dir in new DirectoryInfo(paths.AssetStoreDir).EnumerateDirectories("*.old-*"))
+            TryDelete(dir);
+        foreach (var dir in new DirectoryInfo(paths.VersionsDir).EnumerateDirectories("*.old-*"))
             TryDelete(dir);
     }
 
@@ -276,7 +309,7 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
         using var installLock = InstallLock.Acquire(paths);
         SaveCurrent(staged);
         Builds.Register(BuildRecord.ForRelease(staged, DateTimeOffset.UtcNow));
-        Builds.Gc(protectedId: staged.Version);
+        Builds.Gc(protectedId: staged.Id);
         return staged;
     }
 
@@ -304,10 +337,8 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
         EnsureRoomToExtract("the game data", zipPath);
         await _extractor.ExtractAsync(zipPath, tmp, ct);
         Directory.CreateDirectory(paths.AssetStoreDir);
-        if (Directory.Exists(storeDir))
-            await IoRetry.RunAsync(() => Directory.Delete(storeDir, recursive: true), ct);
-        await IoRetry.RunAsync(() => Directory.Move(tmp, storeDir), ct);
-        File.Delete(zipPath);
+        await IoRetry.ReplaceDirectoryAsync(tmp, storeDir, ct);
+        await IoRetry.RunAsync(() => { if (File.Exists(zipPath)) File.Delete(zipPath); }, ct);
     }
 
     /// <summary>Point current.json at an already-installed build without downloading anything. This is
@@ -335,9 +366,17 @@ public sealed class InstallService(LauncherPaths paths, IDownloader downloader,
     private void SaveCurrent(InstalledState state)
     {
         // temp + move so a crash mid-write can't leave a torn current.json
-        var tmp = paths.CurrentJsonPath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(state, ReleaseManifest.JsonOptions));
-        File.Move(tmp, paths.CurrentJsonPath, overwrite: true);
+        var tmp = paths.CurrentJsonPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(state, ReleaseManifest.JsonOptions));
+            File.Move(tmp, paths.CurrentJsonPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (IOException) { }
+            throw;
+        }
     }
 
     private static string FindSingleRootDir(string extractDir)

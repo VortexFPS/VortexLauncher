@@ -30,6 +30,7 @@ public partial class MainWindowViewModel : ObservableObject
     private IUpdateNotifier _notifier;
 
     private ReleaseManifest? _latest;
+    private UpdateVerdict? _pendingVerdict;
     private CancellationTokenSource? _installCts;
 
     /// <summary>Downloaded and sitting in versions/ with current.json still pointing elsewhere.
@@ -37,15 +38,19 @@ public partial class MainWindowViewModel : ObservableObject
     private InstalledState? _staged;
 
     /// <summary>The game we launched, so an update never swaps the build out from under a running
-    /// session. Only covers games this launcher started — one started from a desktop shortcut is
-    /// invisible here, which is why <see cref="ApplyStaged"/> is still a deliberate press.</summary>
+    /// session and early crashes are surfaced cleanly.</summary>
     private Process? _gameProcess;
 
     [ObservableProperty] private string _statusText = "Starting…";
-    [ObservableProperty] private string _installedText = "not installed";
-    [ObservableProperty] private string _latestText = "checking…";
+    [ObservableProperty] private bool _statusIsError;
+    [ObservableProperty] private string _installedText = "Not installed";
+    [ObservableProperty] private string _installedSubText = "No game build yet";
+    [ObservableProperty] private string _latestText = "Checking…";
+    [ObservableProperty] private string _channelBadgeText = "BETA";
+    [ObservableProperty] private bool _isBetaChannel = true;
     [ObservableProperty] private string _channelText = "";
     [ObservableProperty] private string _notesTitle = "Release notes";
+    [ObservableProperty] private string _notesVersionBadge = "";
     [ObservableProperty] private string _notesText = "";
     [ObservableProperty] private double _progress;
     [ObservableProperty] private bool _progressVisible;
@@ -56,6 +61,11 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private string _bannerText = "";
 
     [ObservableProperty] private string _selfUpdateText = "";
+
+    /// <summary>Why the launcher cannot update itself from where it is running, or null. Fixed for
+    /// the life of the process (the location cannot change under a running app), and not dismissable:
+    /// it is the one thing on screen telling the player their launcher will otherwise go stale.</summary>
+    public string? LocationWarning { get; } = InstallLocation.Current;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RestartForLauncherUpdateCommand))]
@@ -76,15 +86,37 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(ApplyStagedCommand))]
     [NotifyCanExecuteChangedFor(nameof(RestartForLauncherUpdateCommand))]
     [NotifyCanExecuteChangedFor(nameof(DownloadLauncherUpdateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SwitchToReleaseCommand))]
+    [NotifyPropertyChangedFor(nameof(ShowSwitchToRelease))]
     private bool _busy;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(PlayCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ApplyStagedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RestartForLauncherUpdateCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SwitchToReleaseCommand))]
+    [NotifyPropertyChangedFor(nameof(PlayButtonText))]
+    private bool _isGameRunning;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(PlayCommand))]
+    [NotifyCanExecuteChangedFor(nameof(OpenInstalledFolderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SwitchToReleaseCommand))]
+    [NotifyPropertyChangedFor(nameof(PrimaryActionText))]
+    [NotifyPropertyChangedFor(nameof(HasInstalled))]
+    [NotifyPropertyChangedFor(nameof(IsSourceBuildInstalled))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotGreen))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotBlue))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotMuted))]
+    [NotifyPropertyChangedFor(nameof(ShowSwitchToRelease))]
     private InstalledState? _installed;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(UpdateCommand))]
     [NotifyPropertyChangedFor(nameof(PrimaryActionText))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotGreen))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotBlue))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotMuted))]
     private bool _updateAvailable;
 
     /// <summary>Set once a build is downloaded and waiting for the player to switch to it.</summary>
@@ -92,59 +124,115 @@ public partial class MainWindowViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(ApplyStagedCommand))]
     [NotifyPropertyChangedFor(nameof(StagedText))]
     [NotifyPropertyChangedFor(nameof(PrimaryActionText))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotGreen))]
+    [NotifyPropertyChangedFor(nameof(InstalledDotBlue))]
     private bool _stagedReady;
+
+    public bool HasInstalled => Installed is not null;
+    public bool IsSourceBuildInstalled => Installed?.IsSourceBuild == true;
+    public bool InstalledDotMuted => Installed is null;
+    public bool InstalledDotBlue => Installed is not null && !IsSourceBuildInstalled && (UpdateAvailable || StagedReady);
+    public bool InstalledDotGreen => Installed is not null && !InstalledDotBlue;
+
+    public bool ShowSwitchToRelease =>
+        IsSourceBuildInstalled
+        && _latest is not null
+        && _latest.IsInstallableOn(_platformKey)
+        && !(_latest.Prerelease && !_settings.IsBeta)
+        && !Busy;
+
+    public string PlayButtonText => IsGameRunning ? "RUNNING" : "PLAY";
 
     public string StagedText => _staged is null ? "" : $"Version {_staged.Version} is downloaded and ready.";
 
-    /// <summary>The label on the one button that is not Play. Checking and updating used to be two
-    /// buttons plus a third for the swap, which put up to three verbs beside Play and made the
-    /// player pick between them — when only ever one of the three is the right thing to press.
-    /// The state already knew which: <see cref="StagedReady"/> means downloaded and waiting,
-    /// <see cref="UpdateAvailable"/> means found but not fetched, neither means nothing has been
-    /// looked for yet.</summary>
-    public string PrimaryActionText => LabelFor(StagedReady, UpdateAvailable);
+    /// <summary>The label on the one button that is not Play.</summary>
+    public string PrimaryActionText => LabelFor(StagedReady, UpdateAvailable, Installed is not null);
 
-    /// <summary>The label as a function of the state, callable without a view model. This class
-    /// cannot be constructed in a test — its constructor reads the real per-user settings file and
-    /// starts the background update loop — and the one thing here worth pinning is which of the two
-    /// words the player sees in each state.</summary>
+    /// <summary>Two-argument overload preserved for compatibility; assumes an existing install.</summary>
     public static string LabelFor(bool stagedReady, bool updateAvailable) =>
-        stagedReady || updateAvailable ? "Update Now" : "Check for Updates";
+        LabelFor(stagedReady, updateAvailable, hasInstalled: true);
+
+    /// <summary>The label as a function of the state, callable without a view model.</summary>
+    public static string LabelFor(bool stagedReady, bool updateAvailable, bool hasInstalled) =>
+        stagedReady ? "Update Now"
+        : updateAvailable ? (hasInstalled ? "Update Now" : "Install")
+        : "Check for Updates";
+
+    /// <summary>Formats an installed state for the sidebar card without exposing raw internal
+    /// layout jargon for source builds (e.g. <c>source:linux-client:main@a1b2c3d</c> becomes
+    /// <c>main@a1b2c3d</c> + <c>Local source build · linux-client</c>).</summary>
+    public static (string Title, string Subtitle) FormatInstalledDisplay(InstalledState? state)
+    {
+        if (state is null)
+            return ("Not installed", "No game build yet");
+
+        if (state.IsSourceBuild)
+        {
+            // Canonical BuildId shape: "source:<preset>:<ref>@<sha7>"
+            var id = state.BuildId ?? "";
+            var parts = id.Split(':', 3);
+            if (parts.Length == 3 && !string.IsNullOrWhiteSpace(parts[2]))
+                return (parts[2], $"Local build · {parts[1]}");
+
+            return (state.Version, $"Local build · {state.Root}");
+        }
+
+        var layoutLabel = string.Equals(state.Layout, InstalledState.LayoutCore, StringComparison.OrdinalIgnoreCase)
+            ? "Split install (shared assets)"
+            : "Complete install";
+        return (state.Version, layoutLabel);
+    }
+
+    /// <summary>Whether background/startup update actions should be deferred or skipped to protect
+    /// either the unanswered first-run prompt or a deliberately pinned local source build.</summary>
+    internal static bool ShouldActOnBackgroundUpdate(bool firstRunOpen, InstalledState? installed) =>
+        !firstRunOpen && installed?.IsSourceBuild != true;
 
     /// <summary>The settings sheet, shown over this screen.</summary>
     public SettingsViewModel Settings { get; }
 
-    /// <summary>The build-from-source sheet. Shown over this screen for the same reason Settings is:
-    /// what is installed stays visible behind the thing that is about to produce another one.</summary>
+    /// <summary>The build-from-source sheet.</summary>
     public SourceBuildViewModel SourceBuild { get; }
 
     /// <summary>The first-run notification question, shown over everything else.</summary>
     public FirstRunViewModel FirstRun { get; }
 
-    /// <summary>Raised when something outside the window wants it on screen — the tray icon, or a
-    /// second launch that found this instance already running.</summary>
+    /// <summary>Raised when something outside the window wants it on screen.</summary>
     public event Action? ActivateRequested;
 
-    /// <summary>Raised when the player quits from the tray, so the app can actually exit rather
-    /// than hide the window again.</summary>
+    /// <summary>Raised when the player quits from the tray.</summary>
     public event Action? ExitRequested;
 
     public MainWindowViewModel()
     {
         _settings = _settingsStore.Load();
 
-        // Before Bind, which rebinds it: the sheet has to exist by the time the first bind runs, and
-        // building it here rather than inside Bind is what keeps a settings change from replacing the
-        // view model out from under an open sheet.
         SourceBuild = new SourceBuildViewModel(new LauncherPaths(_settings.InstallRoot));
+        SourceBuild.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(SourceBuildViewModel.Busy) or nameof(SourceBuildViewModel.IsOpen))
+            {
+                OpenSettingsCommand.NotifyCanExecuteChanged();
+                OpenSourceBuildCommand.NotifyCanExecuteChanged();
+                RestartForLauncherUpdateCommand.NotifyCanExecuteChanged();
+            }
+        };
 
         Bind(_settings);
 
-        // After Bind, because the Applied handler reads _installs and Bind is what assigns it. The
-        // handler could not run before this point either way, but writing it above would be asking the
-        // reader to know that.
         SourceBuild.IsGameRunning = () => GameIsRunning;
-        SourceBuild.Applied += () => ShowInstalled(_installs.LoadCurrent());
+        SourceBuild.Applied += () =>
+        {
+            ShowInstalled(_installs.LoadCurrent());
+            UpdateAvailable = false;
+            ClearStaged();
+            StatusIsError = false;
+            StatusText = Installed is null
+                ? "Ready."
+                : $"Switched to local build {InstalledText} — ready to play.";
+            OnPropertyChanged(nameof(ShowSwitchToRelease));
+            SwitchToReleaseCommand.NotifyCanExecuteChanged();
+        };
 
         Settings = new SettingsViewModel(_settingsStore, _settings);
         Settings.Applied += OnSettingsApplied;
@@ -152,8 +240,6 @@ public partial class MainWindowViewModel : ObservableObject
         FirstRun = new FirstRunViewModel(_settingsStore, _settings);
         FirstRun.Chosen += OnFirstRunChosen;
 
-        // The interval is read through a lambda rather than captured, so a settings change reaches
-        // the running loop without it having to be torn down and rebuilt.
         _scheduler = new UpdateScheduler(
             BackgroundCheckAsync,
             () => _settings.UpdateCheckMinutes);
@@ -162,8 +248,6 @@ public partial class MainWindowViewModel : ObservableObject
         _ = InitializeAsync();
     }
 
-    /// <summary>(Re)build everything the settings decide: which root the installs live under, which
-    /// feeds the channel asks in which order, and how far a notice is allowed to travel.</summary>
     [MemberNotNull(nameof(_installs), nameof(_game), nameof(_feed), nameof(_notifier))]
     private void Bind(LauncherSettings settings)
     {
@@ -172,10 +256,10 @@ public partial class MainWindowViewModel : ObservableObject
         _game = new GameLauncher(_installs);
         _feed = ChannelFeeds.FeedFor(_http, settings.Channel);
         _notifier = Notifiers.For(settings);
-        ChannelText = settings.IsBeta ? "beta — pre-releases included" : "stable";
+        IsBetaChannel = settings.IsBeta;
+        ChannelBadgeText = settings.IsBeta ? "BETA" : "STABLE";
+        ChannelText = settings.IsBeta ? "Pre-releases included" : "Stable releases only";
 
-        // The checkouts, the build store and current.json all hang off the root, so a sheet still
-        // pointed at the old one would build into one place and pin in another.
         SourceBuild.Bind(paths);
     }
 
@@ -183,12 +267,12 @@ public partial class MainWindowViewModel : ObservableObject
     {
         _settings = settings;
         Bind(settings);
-        // The root may have moved, so what counts as installed has to be re-read, not assumed. A
-        // build staged under the old root is not staged under the new one either.
         ShowInstalled(_installs.LoadCurrent());
         ClearStaged();
         _latest = null;
         UpdateAvailable = false;
+        OnPropertyChanged(nameof(ShowSwitchToRelease));
+        SwitchToReleaseCommand.NotifyCanExecuteChanged();
         _ = RefreshAsync();
     }
 
@@ -197,137 +281,193 @@ public partial class MainWindowViewModel : ObservableObject
         _settings = settings;
         _notifier = Notifiers.For(settings);
         Settings.Reload(settings);
+
+        if (_pendingVerdict is { } pending)
+        {
+            _pendingVerdict = null;
+            _ = ActOnUpdateAsync(pending);
+        }
     }
 
     private void ShowInstalled(InstalledState? state)
     {
         Installed = state;
-        InstalledText = state is null ? "not installed" : $"{state.Version} ({state.Layout})";
+        var (title, subtitle) = FormatInstalledDisplay(state);
+        InstalledText = title;
+        InstalledSubText = subtitle;
     }
 
     private async Task InitializeAsync()
     {
-        // Ask before doing anything that would notify, so the first notification a player sees is
-        // never one they had no chance to decline.
+        // Ask before doing anything that would notify or auto-download, so the first notification
+        // or background download never happens before the player makes their choice.
         if (!_settings.HasChosenNotificationReach)
             FirstRun.Open();
 
         _ = RunSelfUpdateAsync(); // inert for unpackaged dev builds
         await RefreshAsync();
 
-        // Only after the first check, so the loop's first sleep is a full interval rather than
-        // racing the startup check it would duplicate.
         _scheduler.Start();
     }
 
     /// <summary>The scheduler's callback. Hops to the UI thread because everything it touches is
-    /// bound: the loop itself resumes on a thread pool thread after its delay.</summary>
+    /// bound.</summary>
     private Task BackgroundCheckAsync(CancellationToken ct) =>
         Dispatcher.UIThread.InvokeAsync(async () =>
         {
-            if (Busy)
-                return; // an install is running; it will refresh when it lands
+            if (Busy || SourceBuild.Busy)
+                return;
             await RefreshAsync();
             await RunSelfUpdateAsync();
         });
 
     private async Task RunSelfUpdateAsync()
     {
+        if (LocationWarning is not null)
+        {
+            SelfUpdateText = "launcher updates paused until it is moved — see the notice above";
+            return;
+        }
+
         var result = await _selfUpdate.CheckAsync(_settings, CancellationToken.None);
         SelfUpdateText = result.Message;
         LauncherUpdateReady = result.State == SelfUpdateState.Ready;
         LauncherUpdatePending = result.State == SelfUpdateState.Available;
 
-        // Restarting is the launcher vanishing and coming back. Doing that to someone mid-download
-        // throws the download away; doing it silently makes the launcher look like it crashed.
         if (LauncherUpdateReady
             && LauncherUpdateModes.Normalize(_settings.LauncherUpdates) == LauncherUpdateModes.Automatic
             && CanRestartNow())
         {
+            StatusIsError = false;
             StatusText = $"Updating the launcher to {result.Version} — it will restart.";
-            // A beat so the line above is actually readable before the process goes away.
             await Task.Delay(TimeSpan.FromSeconds(2));
-            if (CanRestartNow())
-                _selfUpdate.Apply();
+            if (CanRestartNow() && !_selfUpdate.Apply(out var applyError) && applyError is not null)
+            {
+                StatusIsError = true;
+                StatusText = $"Launcher restart failed: {applyError}";
+            }
         }
     }
 
     /// <summary>A restart is only safe when nothing is in flight and nothing is running: an install
-    /// would lose its staging directory, and the game is a child process of this one.</summary>
-    private bool CanRestartNow() => !Busy && !GameIsRunning && !FirstRun.IsOpen && !Settings.IsOpen;
+    /// or source build would lose its work, and the game is a child process of this one.</summary>
+    private bool CanRestartNow() =>
+        !Busy && !GameIsRunning && !FirstRun.IsOpen && !Settings.IsOpen
+        && !SourceBuild.Busy && !SourceBuild.IsOpen;
 
     private bool GameIsRunning
     {
         get
         {
+            if (IsGameRunning)
+                return true;
             try { return _gameProcess is { HasExited: false }; }
-            catch (InvalidOperationException) { return false; } // never started
+            catch (InvalidOperationException) { return false; }
         }
     }
 
     [RelayCommand(CanExecute = nameof(CanOpenSettings))]
     private void OpenSettings() => Settings.Open(Installed?.Version);
 
-    /// <summary>Closed mid-install: changing the install root under a running download would strand
-    /// the half-written staging directory at the old root.</summary>
-    private bool CanOpenSettings() => !Busy;
+    private bool CanOpenSettings() => !Busy && !SourceBuild.Busy;
 
-    /// <summary>Build the game from a git checkout. Same guard as Settings, and for a sharper version
-    /// of the same reason: a build stages into versions/ and so does the download this would be
-    /// running alongside.</summary>
     [RelayCommand(CanExecute = nameof(CanOpenSettings))]
     private void OpenSourceBuild() => SourceBuild.Open();
+
+    [RelayCommand(CanExecute = nameof(CanOpenInstalledFolder))]
+    private void OpenInstalledFolder()
+    {
+        if (Installed is null)
+            return;
+        if (Reveal.Open(_installs.GameDirOf(Installed)) is { } error)
+        {
+            StatusIsError = true;
+            StatusText = error;
+        }
+    }
+
+    private bool CanOpenInstalledFolder() => Installed is not null;
+
+    [RelayCommand(CanExecute = nameof(CanSwitchToRelease))]
+    private async Task SwitchToReleaseAsync()
+    {
+        if (_latest is null)
+            return;
+        if (GameIsRunning)
+        {
+            StatusIsError = true;
+            StatusText = "Close Vortex Arena first before switching back to a published release.";
+            return;
+        }
+        await DownloadAsync(_latest, apply: true);
+    }
+
+    private bool CanSwitchToRelease() => ShowSwitchToRelease && !GameIsRunning;
 
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task RefreshAsync()
     {
+        StatusIsError = false;
         StatusText = "Checking for updates…";
-        LatestText = "checking…";
+        LatestText = "Checking…";
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var (manifest, detail) = await _feed.FetchLatestAsync(cts.Token);
             _latest = manifest;
+            OnPropertyChanged(nameof(ShowSwitchToRelease));
+            SwitchToReleaseCommand.NotifyCanExecuteChanged();
 
             var verdict = UpdateAvailability.Evaluate(
                 manifest, detail, Installed, _platformKey, _settings.Channel);
 
             ShowVerdict(verdict);
             if (verdict.CanInstall)
-                await ActOnUpdateAsync(verdict);
+            {
+                if (FirstRun.IsOpen)
+                    _pendingVerdict = verdict;
+                else
+                    await ActOnUpdateAsync(verdict);
+            }
         }
         catch (Exception ex)
         {
-            LatestText = "check failed";
+            LatestText = "Check failed";
+            StatusIsError = true;
             StatusText = $"Update check failed: {ex.Message}";
             UpdateAvailable = false;
         }
     }
 
-    /// <summary>Turn a verdict into what the window says. Kept separate from acting on it so the
-    /// four not-an-update outcomes each keep their own wording — see <see cref="UpdateStatus"/>.</summary>
     private void ShowVerdict(UpdateVerdict verdict)
     {
-        UpdateAvailable = verdict.CanInstall;
+        var pinnedSource = Installed?.IsSourceBuild == true;
+        UpdateAvailable = verdict.CanInstall && !pinnedSource;
 
         if (verdict.Manifest is { } manifest)
         {
-            LatestText = manifest.Version + (manifest.Prerelease ? " (pre-release)" : "");
-            NotesTitle = $"Release notes — {manifest.Tag}";
+            LatestText = manifest.Version;
+            NotesTitle = "Release notes";
+            NotesVersionBadge = manifest.Tag;
             NotesText = string.IsNullOrWhiteSpace(manifest.NotesBody)
                 ? $"Notes: {manifest.NotesUrl}"
                 : manifest.NotesBody!;
+        }
+
+        StatusIsError = verdict.Status == UpdateStatus.FeedUnavailable && Installed is null;
+
+        if (pinnedSource && verdict.Status is UpdateStatus.UpdateAvailable or UpdateStatus.UpToDate)
+        {
+            StatusText = $"Using local source build ({InstalledText}). Published release {verdict.Version} is available.";
+            return;
         }
 
         StatusText = verdict.Status switch
         {
             UpdateStatus.FeedUnavailable => Installed is null
                 ? $"Can't reach the release feed ({verdict.Detail})."
-                : $"Can't reach the release feed — you can still play {Installed.Version}.",
+                : $"Can't reach the release feed — you can still play {InstalledText}.",
 
-            // The stable channel can still be SHOWN a prerelease: when no full release exists yet,
-            // the API fallback is all there is. Naming it and pointing at the setting beats
-            // pretending the repo is empty (and beats installing it behind the player's back).
             UpdateStatus.PrereleaseNeedsBetaChannel =>
                 $"The newest build, {verdict.Manifest!.Tag}, is a pre-release. "
                 + "Switch to the beta channel in Settings to install it.",
@@ -341,16 +481,18 @@ public partial class MainWindowViewModel : ObservableObject
         };
 
         if (verdict.Status == UpdateStatus.FeedUnavailable)
-            LatestText = "unknown (offline?)";
+            LatestText = "Offline";
     }
 
-    /// <summary>What the game-update setting means in practice, once a verdict says there IS
-    /// something to install.</summary>
     private async Task ActOnUpdateAsync(UpdateVerdict verdict)
     {
+        // Protect active source builds from background downloads/overwrites, and never act before
+        // the first-run prompt has been answered.
+        if (!ShouldActOnBackgroundUpdate(FirstRun.IsOpen, Installed))
+            return;
+
         Announce(verdict);
 
-        // Already downloaded, waiting on the player. Nothing more to do until they press the button.
         if (StagedReady && _staged?.Version == verdict.Version)
             return;
 
@@ -358,17 +500,12 @@ public partial class MainWindowViewModel : ObservableObject
         if (mode == GameUpdateModes.Notify || Busy)
             return;
 
-        // With nothing installed there is no session to protect and no build to disturb, so the
-        // download and the swap are the same event — prompting here would just be a second click
-        // between the player and a game they have none of.
         var applyImmediately = Installed is null
             || (mode == GameUpdateModes.Install && !GameIsRunning);
 
         await DownloadAsync(verdict.Manifest!, applyImmediately);
     }
 
-    /// <summary>Banner plus, if the reach allows it, a native notification — once per version per
-    /// run, so a launcher left open for a week does not repeat itself every four hours.</summary>
     private void Announce(UpdateVerdict verdict)
     {
         if (!_announced.ShouldAnnounce(verdict.Version))
@@ -384,26 +521,28 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void DismissBanner() => BannerVisible = false;
 
-    /// <summary>Download and extract a release. <paramref name="apply"/> decides whether it also
-    /// becomes the build Play launches, or waits in versions/ for <see cref="ApplyStaged"/>.</summary>
     private async Task DownloadAsync(ReleaseManifest manifest, bool apply)
     {
         Busy = true;
+        StatusIsError = false;
+        Progress = 0;
         ProgressVisible = true;
+        _installCts?.Dispose();
         _installCts = new CancellationTokenSource();
+        var startedAt = DateTimeOffset.UtcNow;
+
         try
         {
             var progress = new Progress<(string Phase, double Fraction)>(p =>
             {
                 Progress = p.Fraction * 100;
+                var elapsed = DateTimeOffset.UtcNow - startedAt;
+                var clock = $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
                 StatusText = p.Fraction > 0
-                    ? $"{p.Phase} {manifest.Version}… {p.Fraction:P0}"
-                    : $"{p.Phase} {manifest.Version}…";
+                    ? $"{p.Phase} {manifest.Version} — {p.Fraction:P0} · {clock}"
+                    : $"{p.Phase} {manifest.Version} · {clock}";
             });
 
-            // Prefer the split payload when the release carries it (ADR-0015 §4); fat otherwise.
-            // Unconditionally, including for a player currently on a fat install: switching costs
-            // the assets pack once, and staying fat costs ~1.5 GB on every release forever.
             var staged = await _installs.StageAsync(manifest, _platformKey,
                 preferCore: true, progress, _installCts.Token);
 
@@ -413,6 +552,7 @@ public partial class MainWindowViewModel : ObservableObject
                 ClearStaged();
                 UpdateAvailable = false;
                 BannerVisible = false;
+                StatusIsError = false;
                 StatusText = $"Installed {staged.Version} — ready to play.";
             }
             else
@@ -420,6 +560,7 @@ public partial class MainWindowViewModel : ObservableObject
                 _staged = staged;
                 StagedReady = true;
                 OnPropertyChanged(nameof(StagedText));
+                StatusIsError = false;
                 StatusText = GameIsRunning
                     ? $"{staged.Version} is downloaded. It will be applied when you say so — "
                       + "close the game first."
@@ -428,16 +569,19 @@ public partial class MainWindowViewModel : ObservableObject
         }
         catch (OperationCanceledException)
         {
+            StatusIsError = false;
             StatusText = "Update cancelled (partial download kept — it resumes next time).";
         }
         catch (Exception ex)
         {
+            StatusIsError = true;
             StatusText = $"Install failed: {ex.Message}";
         }
         finally
         {
             Busy = false;
             ProgressVisible = false;
+            _installCts?.Dispose();
             _installCts = null;
         }
     }
@@ -449,8 +593,6 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(StagedText));
     }
 
-    /// <summary>The Update button. Under the default mode the download has usually already happened
-    /// in the background, in which case this is the swap; otherwise it is the whole install.</summary>
     [RelayCommand(CanExecute = nameof(CanUpdate))]
     private async Task UpdateAsync()
     {
@@ -465,13 +607,6 @@ public partial class MainWindowViewModel : ObservableObject
 
     private bool CanUpdate() => (UpdateAvailable || StagedReady) && !Busy;
 
-    /// <summary>What the button labelled by <see cref="PrimaryActionText"/> does. A dispatcher over
-    /// the three commands that used to have a button each, in the same precedence the label uses,
-    /// so the two cannot disagree about which one is live.
-    ///
-    /// Deliberately always executable while not busy. The commands underneath keep their own
-    /// narrower guards, but this one has to stay pressable in the "nothing found yet" state — that
-    /// is the Check case, and a disabled button there would be the common state of the screen.</summary>
     [RelayCommand(CanExecute = nameof(CanPrimaryAction))]
     private async Task PrimaryActionAsync()
     {
@@ -490,9 +625,6 @@ public partial class MainWindowViewModel : ObservableObject
 
     private bool CanPrimaryAction() => !Busy;
 
-    /// <summary>Switch to the build that was downloaded in the background. Refuses while the game
-    /// is running: the swap rewrites current.json and GCs old builds, and the running game is
-    /// reading files out of one of them.</summary>
     [RelayCommand(CanExecute = nameof(CanApplyStaged))]
     private void ApplyStaged()
     {
@@ -501,17 +633,18 @@ public partial class MainWindowViewModel : ObservableObject
 
         if (GameIsRunning)
         {
+            StatusIsError = true;
             StatusText = "Close Vortex Arena first — the update replaces the build it is running from.";
             return;
         }
 
         try
         {
-            // Staged in an earlier session and since collected, or the root moved out from under it.
             if (!_installs.IsStaged(_staged))
             {
                 var version = _staged.Version;
                 ClearStaged();
+                StatusIsError = true;
                 StatusText = $"The downloaded copy of {version} is gone — press Update to fetch it again.";
                 return;
             }
@@ -521,15 +654,17 @@ public partial class MainWindowViewModel : ObservableObject
             ClearStaged();
             UpdateAvailable = false;
             BannerVisible = false;
+            StatusIsError = false;
             StatusText = $"Now on {applied.Version} — ready to play.";
         }
         catch (Exception ex)
         {
+            StatusIsError = true;
             StatusText = $"Couldn't switch to the new version: {ex.Message}";
         }
     }
 
-    private bool CanApplyStaged() => StagedReady && !Busy;
+    private bool CanApplyStaged() => StagedReady && !Busy && !IsGameRunning;
 
     [RelayCommand(CanExecute = nameof(CanDownloadLauncherUpdate))]
     private async Task DownloadLauncherUpdateAsync()
@@ -548,20 +683,39 @@ public partial class MainWindowViewModel : ObservableObject
     {
         if (GameIsRunning)
         {
+            StatusIsError = true;
             StatusText = "Close Vortex Arena first — the launcher restart would take it with it.";
             return;
         }
+        if (SourceBuild.Busy || SourceBuild.IsOpen)
+        {
+            StatusIsError = true;
+            StatusText = "Finish or close Build from Source before restarting the launcher.";
+            return;
+        }
+
+        StatusIsError = false;
         StatusText = "Restarting the launcher…";
-        if (!_selfUpdate.Apply())
-            StatusText = "Couldn't apply the launcher update. It will be retried on the next start.";
+        if (!_selfUpdate.Apply(out var error))
+        {
+            StatusIsError = true;
+            StatusText = string.IsNullOrWhiteSpace(error)
+                ? "Couldn't apply the launcher update. It will be retried on the next start."
+                : $"Couldn't apply the launcher update: {error}";
+        }
     }
 
-    private bool CanRestartForLauncherUpdate() => LauncherUpdateReady && !Busy;
+    private bool CanRestartForLauncherUpdate() =>
+        LauncherUpdateReady && !Busy && !IsGameRunning && !SourceBuild.Busy && !SourceBuild.IsOpen;
 
     private bool CanRefresh() => !Busy;
 
     [RelayCommand(CanExecute = nameof(CanCancel))]
-    private void Cancel() => _installCts?.Cancel();
+    private void Cancel()
+    {
+        try { _installCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 
     private bool CanCancel() => Busy;
 
@@ -572,33 +726,94 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         try
         {
-            _gameProcess = _game.Launch(Installed);
-            StatusText = $"Launched Vortex Arena {Installed.Version}. Have fun!";
+            DisposeGameProcess();
+
+            var proc = _game.Launch(Installed);
+            var launchedAt = DateTimeOffset.UtcNow;
+            var label = InstalledText;
+            var handledExit = 0;
+
+            void HandleExit()
+            {
+                if (Interlocked.Exchange(ref handledExit, 1) != 0)
+                    return;
+
+                var runtime = DateTimeOffset.UtcNow - launchedAt;
+                int? exitCode = null;
+                try { exitCode = proc.ExitCode; }
+                catch { /* process handle already closed */ }
+
+                try { proc.Dispose(); }
+                catch { }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_gameProcess, proc))
+                        _gameProcess = null;
+                    IsGameRunning = false;
+
+                    if (runtime < TimeSpan.FromSeconds(4) && exitCode is not null and not 0)
+                    {
+                        StatusIsError = true;
+                        StatusText = $"Vortex Arena ({label}) exited immediately with code {exitCode}.";
+                    }
+                    else
+                    {
+                        StatusIsError = false;
+                        StatusText = $"Vortex Arena ({label}) closed — ready to play.";
+                    }
+                });
+            }
+
+            proc.EnableRaisingEvents = true;
+            proc.Exited += (_, _) => HandleExit();
+
+            _gameProcess = proc;
+            IsGameRunning = true;
+            StatusIsError = false;
+            StatusText = "Vortex Arena is running";
+
+            if (proc.HasExited)
+                HandleExit();
         }
         catch (Exception ex)
         {
+            IsGameRunning = false;
+            StatusIsError = true;
             StatusText = $"Launch failed: {ex.Message}";
         }
     }
 
-    private bool CanPlay() => Installed is not null && !Busy;
+    private bool CanPlay() => Installed is not null && !Busy && !IsGameRunning;
 
-    /// <summary>Tray: bring the window back.</summary>
+    private void DisposeGameProcess()
+    {
+        var existing = _gameProcess;
+        _gameProcess = null;
+        if (existing is null)
+            return;
+        try { existing.Dispose(); }
+        catch { }
+    }
+
     [RelayCommand]
     private void ActivateWindow() => ActivateRequested?.Invoke();
 
-    /// <summary>Tray: check now, without waiting for the next tick.</summary>
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private Task CheckNowAsync() => RefreshAsync();
 
-    /// <summary>Tray: actually quit, as opposed to closing the window.</summary>
     [RelayCommand]
     private void ExitApplication() => ExitRequested?.Invoke();
 
-    /// <summary>Stop the background loop before the process goes away.
-    ///
-    /// Non-blocking on purpose. This is called from the app's Exit handler, which runs on the UI
-    /// thread, and a background check marshals itself onto that same thread — waiting here for the
-    /// loop to unwind would be waiting on work that cannot start until the wait ends.</summary>
-    public void Shutdown() => _scheduler.Stop();
+    /// <summary>Stop background loops and cancel active downloads or source builds cleanly on exit.</summary>
+    public void Shutdown()
+    {
+        _scheduler.Stop();
+        try { _installCts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        _installCts?.Dispose();
+        _installCts = null;
+        SourceBuild.CancelIfRunning();
+        DisposeGameProcess();
+    }
 }

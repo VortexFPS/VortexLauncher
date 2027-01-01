@@ -57,11 +57,8 @@ public sealed class Vx
     ///
     /// <para>The shim passes <c>-nodeReuse:false</c> for itself now, but this stays: the launcher builds
     /// whatever ref it is pointed at, and a ref from before that fix is still a ref it has to build.</para></summary>
-    public static IReadOnlyDictionary<string, string> BuildEnvironment { get; } =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["MSBUILDDISABLENODEREUSE"] = "1",
-        };
+    public static IReadOnlyDictionary<string, string> BuildEnvironment =>
+        BuildTools.DotnetBuildEnvironment();
 
     private readonly string _checkout;
 
@@ -117,6 +114,7 @@ public sealed class Vx
         if (OperatingSystem.IsWindows())
         {
             exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            argv.Add("/d");
             argv.Add("/c");
             argv.Add(ShimPath);
         }
@@ -147,8 +145,16 @@ public sealed class Vx
     /// caller wants the JSON on stdout: on a cold checkout the shim's first act is to build vx's own
     /// task runner, which takes tens of seconds and announces itself on stderr. Without this that time
     /// is a silent stall in a command an operator expects to answer quickly.</param>
-    public VxDoctorReport? Doctor(TimeSpan timeout, IProgress<string>? log = null) =>
-        Invoke(["doctor", "--json"], timeout, log, out var stdout) is null ? null : Parse(stdout);
+    public VxDoctorReport? Doctor(TimeSpan timeout, IProgress<string>? log = null,
+        CancellationToken ct = default) =>
+        DoctorAsync(timeout, log, ct).GetAwaiter().GetResult();
+
+    public async Task<VxDoctorReport?> DoctorAsync(TimeSpan timeout, IProgress<string>? log = null,
+        CancellationToken ct = default)
+    {
+        var (exitCode, stdout) = await InvokeAsync(["doctor", "--json"], timeout, log, ct);
+        return exitCode is null ? null : Parse(stdout);
+    }
 
     /// <summary>Run the shim once for nothing, so that its own build happens HERE.
     ///
@@ -161,14 +167,29 @@ public sealed class Vx
     ///
     /// <para>Deliberately <c>--help</c>: it touches no network, reads no lockfile and changes nothing, so
     /// the only thing it can fail on is the thing being tested.</para></summary>
-    public bool Warm(TimeSpan timeout, IProgress<string>? log = null) =>
-        Invoke(["--help"], timeout, log, out _) == 0;
+    public bool Warm(TimeSpan timeout, IProgress<string>? log = null, CancellationToken ct = default) =>
+        WarmAsync(timeout, log, ct).GetAwaiter().GetResult();
 
-    /// <summary>Run vx, capture stdout, stream stderr to <paramref name="log"/>. Null on "could not run
-    /// it at all", which every caller treats as "vx is not available here" rather than as a failure.</summary>
-    private int? Invoke(string[] args, TimeSpan timeout, IProgress<string>? log, out string stdout)
+    public async Task<bool> WarmAsync(TimeSpan timeout, IProgress<string>? log = null,
+        CancellationToken ct = default)
     {
-        stdout = "";
+        var (exitCode, stdout) = await InvokeAsync(["--help"], timeout, log, ct);
+        if (exitCode == 0)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(stdout))
+            foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                log?.Report(line.TrimEnd('\r'));
+
+        return false;
+    }
+
+    /// <summary>Run vx, capture stdout, stream stderr to <paramref name="log"/>. Null exit code on
+    /// "could not run it at all" or timeout, which every caller treats as "vx is not available here"
+    /// rather than as a failure. Caller cancellation propagates cleanly after killing the process tree.</summary>
+    private async Task<(int? ExitCode, string Stdout)> InvokeAsync(
+        string[] args, TimeSpan timeout, IProgress<string>? log, CancellationToken ct)
+    {
         var (exe, argv) = Command(args);
 
         var psi = new ProcessStartInfo(exe)
@@ -190,7 +211,7 @@ public sealed class Vx
         {
             using var process = Process.Start(psi);
             if (process is null)
-                return null;
+                return (null, "");
 
             // Event-driven rather than ReadToEnd-then-wait: the envelope is small enough for a pipe
             // buffer, but a cold shim also pushes MSBuild's whole output down stderr, which is not, and
@@ -208,26 +229,34 @@ public sealed class Vx
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            if (!process.WaitForExit((int)timeout.TotalMilliseconds))
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(timeout);
+
+            try
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException) { }
-                return null;
+                await process.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                BuildTools.TryKillProcessTree(process);
+                if (ct.IsCancellationRequested)
+                    throw;
+                return (null, "");
             }
 
-            // The overload with a timeout returns as soon as the process is gone; the parameterless one
-            // is what also waits for the redirected-output handlers to run out. Skipping it is how you
-            // get an envelope that is intermittently truncated on a fast machine.
+            // Parameterless WaitForExit ensures the redirected-output event handlers have completely
+            // drained before we snapshot `captured`.
             process.WaitForExit();
 
+            string stdout;
             lock (captured)
                 stdout = captured.ToString();
 
-            return process.ExitCode;
+            return (process.ExitCode, stdout);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
-            return null;
+            return (null, "");
         }
     }
 

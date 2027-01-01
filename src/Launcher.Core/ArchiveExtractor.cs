@@ -31,7 +31,48 @@ public static class ArchiveExtractor
 public sealed class ManagedArchiveExtractor : IArchiveExtractor
 {
     public Task ExtractAsync(string zipPath, string destDir, CancellationToken ct) =>
-        Task.Run(() => ZipFile.ExtractToDirectory(zipPath, destDir), ct);
+        Task.Run(() => ExtractIterative(zipPath, destDir, ct), ct);
+
+    private static void ExtractIterative(string zipPath, string destDir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(destDir);
+        var fullDestDir = Path.GetFullPath(destDir);
+        if (!fullDestDir.EndsWith(Path.DirectorySeparatorChar))
+            fullDestDir += Path.DirectorySeparatorChar;
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var targetPath = Path.GetFullPath(Path.Combine(fullDestDir, entry.FullName));
+            if (!targetPath.StartsWith(fullDestDir, comparison)
+                && !string.Equals(targetPath + Path.DirectorySeparatorChar, fullDestDir, comparison))
+                throw new IOException(
+                    $"Zip entry '{entry.FullName}' would extract outside destination directory.");
+
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\') || string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(targetPath);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+            using var src = entry.Open();
+            using var dst = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[1 << 16];
+            int read;
+            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                dst.Write(buffer, 0, read);
+            }
+        }
+    }
 }
 
 /// <summary>macOS: shells out to <c>ditto</c>, because the macOS package is a <c>.app</c> bundle whose

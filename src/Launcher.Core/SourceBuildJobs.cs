@@ -104,19 +104,21 @@ public sealed class SourceBuildJobs(LauncherPaths paths)
                 Preset = spec.Target ?? SourceProvider.DefaultPreset(),
             };
 
-            _cts = new CancellationTokenSource();
+            var cts = new CancellationTokenSource();
+            _cts = cts;
 
             // Not awaited, and that is the point. The envelope this was called from is answered
             // immediately with the record above; everything after this line outlives the request.
-            _ = RunAsync(spec, fetchMaps, store, _cts.Token);
+            _ = RunAsync(spec, fetchMaps, store, cts);
 
             return _job with { Log = [] };
         }
     }
 
     private async Task RunAsync(SourceSpec spec, bool fetchMaps, SourceStore? store,
-        CancellationToken ct)
+        CancellationTokenSource cts)
     {
+        var ct = cts.Token;
         var provider = new SourceProvider(paths, new BuildStore(paths));
         var log = new Progress<string>(Append);
 
@@ -169,6 +171,15 @@ public sealed class SourceBuildJobs(LauncherPaths paths)
                     Error = ex.Message,
                 };
         }
+        finally
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_cts, cts))
+                    _cts = null;
+            }
+            cts.Dispose();
+        }
     }
 
     /// <summary>Ask the running build to stop. False when there is nothing running.</summary>
@@ -179,7 +190,8 @@ public sealed class SourceBuildJobs(LauncherPaths paths)
             if (_job?.State != SourceBuildStates.Running || _cts is null)
                 return false;
 
-            _cts.Cancel();
+            try { _cts.Cancel(); }
+            catch (ObjectDisposedException) { return false; }
             return true;
         }
     }

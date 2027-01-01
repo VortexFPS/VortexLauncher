@@ -59,6 +59,13 @@ public static class UpdateAvailability
         if (installed is null)
             return new UpdateVerdict(UpdateStatus.NotInstalled, manifest, detail);
 
+        // A pinned local source build must not be auto-overwritten by the release feed.
+        if (installed.IsSourceBuild)
+            return new UpdateVerdict(UpdateStatus.UpToDate, manifest,
+                string.IsNullOrEmpty(detail)
+                    ? "pinned to local source build"
+                    : $"{detail} (pinned to local source build)");
+
         // String equality, not a version parse: the manifest's version is whatever the release tag
         // said, and a build the player has is either that string or it is not. Ordering releases
         // would invite a "newer" comparison that quietly refuses a deliberate rollback.
@@ -114,8 +121,9 @@ public sealed class UpdateScheduler : IDisposable
         {
             if (_loop is not null)
                 return;
-            _cts = new CancellationTokenSource();
-            _loop = RunAsync(_cts.Token);
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            _loop = RunAsync(cts);
         }
     }
 
@@ -134,8 +142,10 @@ public sealed class UpdateScheduler : IDisposable
             cts = _cts;
             (_loop, _cts) = (null, null);
         }
-        cts?.Cancel();
-        cts?.Dispose();
+        // Do not dispose cts here: RunAsync disposes it in its finally block once the loop exits,
+        // avoiding an ObjectDisposedException race with an in-flight sleep or check.
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>Stops the loop and waits for the in-flight check to unwind, so a caller disposing
@@ -153,44 +163,52 @@ public sealed class UpdateScheduler : IDisposable
         if (cts is null)
             return;
 
-        await cts.CancelAsync();
+        try { await cts.CancelAsync(); }
+        catch (ObjectDisposedException) { }
         try { if (loop is not null) await loop; }
         catch (OperationCanceledException) { }
-        cts.Dispose();
     }
 
-    private async Task RunAsync(CancellationToken ct)
+    private async Task RunAsync(CancellationTokenSource cts)
     {
-        while (!ct.IsCancellationRequested)
+        var ct = cts.Token;
+        try
         {
-            var minutes = UpdateCheckInterval.Normalize(_intervalMinutes());
-            try
+            while (!ct.IsCancellationRequested)
             {
-                await _sleep(minutes == UpdateCheckInterval.Never
-                    ? ParkedPoll
-                    : TimeSpan.FromMinutes(minutes), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+                var minutes = UpdateCheckInterval.Normalize(_intervalMinutes());
+                try
+                {
+                    await _sleep(minutes == UpdateCheckInterval.Never
+                        ? ParkedPoll
+                        : TimeSpan.FromMinutes(minutes), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
 
-            if (ct.IsCancellationRequested || minutes == UpdateCheckInterval.Never)
-                continue;
+                if (ct.IsCancellationRequested || minutes == UpdateCheckInterval.Never)
+                    continue;
 
-            try
-            {
-                await _check(ct);
+                try
+                {
+                    await _check(ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch
+                {
+                    // Deliberately broad. Whatever went wrong with one check, the next one still runs;
+                    // the check itself is responsible for reporting its own failure to the player.
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch
-            {
-                // Deliberately broad. Whatever went wrong with one check, the next one still runs;
-                // the check itself is responsible for reporting its own failure to the player.
-            }
+        }
+        finally
+        {
+            cts.Dispose();
         }
     }
 

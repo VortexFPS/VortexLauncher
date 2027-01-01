@@ -26,22 +26,21 @@ public enum SelfUpdateState
 
 public sealed record SelfUpdateResult(SelfUpdateState State, string Message, string? Version = null);
 
-/// <summary>The launcher's OWN update path — Velopack against this repo's releases (launcher
-/// packages ship on the same v* release train as the game, ADR-0015 §7).
+/// <summary>The launcher's OWN update path — Velopack against VortexLauncher's own GitHub releases
+/// (separate from the game repository's release train).
 ///
 /// Two things here are deliberate and were not true of the first version of this file.
 ///
 /// <b>Checking is separate from restarting.</b> The old code called
 /// <c>ApplyUpdatesAndRestart</c> straight out of a fire-and-forget startup check, which is a call
-/// that terminates the process. Nothing consulted whether a game download was in flight, so a
-/// launcher that found a self-update at the wrong moment would kill a partial install and take the
-/// window with it. Now a check can reach <see cref="SelfUpdateState.Ready"/> and stop there; the
-/// view model restarts when it knows nothing is mid-flight, and the player is told it is happening.
+/// that terminates the process. Nothing consulted whether a game download or source build was in
+/// flight, so a launcher that found a self-update at the wrong moment would kill a partial install
+/// and take the window with it. Now a check can reach <see cref="SelfUpdateState.Ready"/> and stop
+/// there; the view model restarts when it knows nothing is mid-flight, and the player is told it is
+/// happening.
 ///
-/// <b>The channel is honoured.</b> The old code passed <c>prerelease: true</c> unconditionally, so
-/// a player on the stable channel was served prerelease launchers — the exact opposite of what
-/// <see cref="ReleaseChannels"/> promises, and invisible because a launcher does not show its own
-/// version prominently.
+/// <b>The channel is honoured.</b> Switching channels (or turning automatic updates off) clears any
+/// stale pending update fetched for the old channel so the next check re-evaluates cleanly.
 ///
 /// Still inert for unpackaged dev builds: <c>UpdateManager.IsInstalled</c> is false under
 /// <c>dotnet run</c>, which is what makes this safe to call unconditionally at startup.</summary>
@@ -50,16 +49,24 @@ public sealed class SelfUpdateService
     /// <summary>The staged update, held between the check that found it and the restart that
     /// applies it. Velopack wants the same <c>UpdateInfo</c> back.</summary>
     private UpdateInfo? _pending;
+    private bool? _pendingIsBeta;
     private bool _downloaded;
 
-    /// <summary>Set once <see cref="Apply"/> has been called, so a second press cannot start a
-    /// second restart while the first is unwinding.</summary>
+    /// <summary>Set once <see cref="Apply(out string?)"/> has been called, so a second press cannot
+    /// start a second restart while the first is unwinding.</summary>
     public bool Restarting { get; private set; }
 
     /// <summary>True when a restart would install something.</summary>
     public bool IsReady => _pending is not null && _downloaded;
 
     public string? PendingVersion => _pending?.TargetFullRelease?.Version?.ToString();
+
+    private void ClearPending()
+    {
+        _pending = null;
+        _pendingIsBeta = null;
+        _downloaded = false;
+    }
 
     /// <summary>Check, and under <see cref="LauncherUpdateModes.Automatic"/> download too. Never
     /// restarts.
@@ -71,14 +78,16 @@ public sealed class SelfUpdateService
     public async Task<SelfUpdateResult> CheckAsync(LauncherSettings settings, CancellationToken ct)
     {
         var mode = LauncherUpdateModes.Normalize(settings.LauncherUpdates);
+
+        // Switching channel (e.g. beta -> stable) or turning automatic launcher updates off
+        // invalidates a previously fetched/staged candidate so it cannot be applied unexpectedly.
+        if (_pending is not null && (_pendingIsBeta != settings.IsBeta || mode == LauncherUpdateModes.Off))
+            ClearPending();
+
         try
         {
             // Rebuilt per check rather than cached: the source encodes the channel, so a player who
             // switches to beta in settings would otherwise keep asking the stable source until restart.
-            //
-            // LauncherRepoUrl, not RepoUrl: the launcher's packages are on the launcher's own
-            // releases. This read RepoUrl (the game repo) until releases were stood up here, which
-            // was correct only while ADR-0015 §7's shared release train was the plan.
             var mgr = new UpdateManager(
                 new GithubSource(LauncherConfig.LauncherRepoUrl, accessToken: null, prerelease: settings.IsBeta));
 
@@ -92,12 +101,12 @@ public sealed class SelfUpdateService
             var update = await mgr.CheckForUpdatesAsync();
             if (update is null)
             {
-                _pending = null;
-                _downloaded = false;
+                ClearPending();
                 return new SelfUpdateResult(SelfUpdateState.UpToDate, "launcher up to date");
             }
 
             _pending = update;
+            _pendingIsBeta = settings.IsBeta;
             _downloaded = false;
             var version = PendingVersion;
 
@@ -129,8 +138,11 @@ public sealed class SelfUpdateService
     /// notify and off modes where the player presses a button instead.</summary>
     public async Task<SelfUpdateResult> DownloadAsync(LauncherSettings settings, CancellationToken ct)
     {
-        if (_pending is null)
+        if (_pending is null || _pendingIsBeta != settings.IsBeta)
+        {
+            ClearPending();
             return await CheckAsync(settings with { LauncherUpdates = LauncherUpdateModes.Automatic }, ct);
+        }
         if (_downloaded)
             return new SelfUpdateResult(SelfUpdateState.Ready,
                 $"launcher {PendingVersion} ready — restart to finish", PendingVersion);
@@ -153,10 +165,14 @@ public sealed class SelfUpdateService
     /// <summary>Restart into the staged launcher. Terminates this process on success.
     ///
     /// The caller is responsible for the one precondition this cannot check for itself — that no
-    /// install is in flight. Returns false rather than throwing when there is nothing staged, so a
-    /// button wired to it is harmless.</summary>
-    public bool Apply()
+    /// install, source build, or game session is in flight.</summary>
+    public bool Apply() => Apply(out _);
+
+    /// <summary>Restart into the staged launcher, surfacing failure detail in <paramref name="error"/>
+    /// instead of silently swallowing it.</summary>
+    public bool Apply(out string? error)
     {
+        error = null;
         if (!IsReady || Restarting)
             return false;
 
@@ -166,13 +182,14 @@ public sealed class SelfUpdateService
             // The channel is irrelevant here — the update was already chosen and downloaded; this
             // source exists only because ApplyUpdatesAndRestart hangs off an UpdateManager.
             var mgr = new UpdateManager(
-                new GithubSource(LauncherConfig.LauncherRepoUrl, accessToken: null, prerelease: false));
+                new GithubSource(LauncherConfig.LauncherRepoUrl, accessToken: null, prerelease: _pendingIsBeta ?? false));
             mgr.ApplyUpdatesAndRestart(_pending!); // exits this process
             return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             Restarting = false;
+            error = ex.Message;
             return false;
         }
     }

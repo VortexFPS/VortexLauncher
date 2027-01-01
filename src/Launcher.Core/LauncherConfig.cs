@@ -88,6 +88,9 @@ public sealed class LauncherPaths
     /// <summary>Shared content-addressed asset packs (core layout only): store/&lt;hash12&gt;/assets/data.</summary>
     public string AssetStoreDir => Path.Combine(Root, "assets", "store");
 
+    /// <summary>Source-build specs and git checkouts: source/sources.json and source/checkouts/&lt;name&gt;/.</summary>
+    public string SourceDir => Path.Combine(Root, "source");
+
     /// <summary>Dedicated-server instances owned by the runner: instances/&lt;name&gt;/ (A2).</summary>
     public string InstancesDir => Path.Combine(Root, "instances");
     /// <summary>Runner-level state: bind config, auth token hash, Conductor link keypair (A2, A9).</summary>

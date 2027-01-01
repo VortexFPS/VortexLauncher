@@ -4,62 +4,92 @@
              x:Class="Launcher.Desktop.Views.FirstRunView"
              x:DataType="vm:FirstRunViewModel">
 
-  <Border Background="#161b26" BorderBrush="#263043" BorderThickness="1" CornerRadius="10"
-          Padding="20" Margin="24" MaxWidth="700" HorizontalAlignment="Center"
+  <Border Background="#131924" BorderBrush="#243044" BorderThickness="1" CornerRadius="12"
+          Padding="22,20" Margin="24" MaxWidth="660" HorizontalAlignment="Stretch"
           VerticalAlignment="Center">
-    <ScrollViewer>
-      <StackPanel Spacing="16">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Spacing="16" Margin="0,0,6,0">
 
-        <TextBlock Text="HOW SHOULD WE TELL YOU ABOUT UPDATES?" FontSize="11"
-                   Foreground="#5a6478" FontWeight="Bold"/>
-
-        <TextBlock TextWrapping="Wrap" Foreground="#aeb7c6" FontSize="13"
-                   Text="Vortex Arena updates fairly often, and matches want everyone on the same build. Pick how far a &quot;there's a new version&quot; notice is allowed to travel — you can change this later in Settings."/>
-
-        <StackPanel Spacing="10">
-          <RadioButton GroupName="reach" IsChecked="{Binding InAppReach}" Foreground="#aeb7c6">
-            <StackPanel Spacing="2">
-              <TextBlock Text="Only inside the launcher" Foreground="#e8ecf4"/>
-              <TextBlock Text="A banner when you open it. Nothing runs in the background and nothing else on your desktop changes."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="12"/>
-            </StackPanel>
-          </RadioButton>
-
-          <RadioButton GroupName="reach" IsChecked="{Binding SystemReach}" Foreground="#aeb7c6">
-            <StackPanel Spacing="2">
-              <TextBlock Text="Desktop notifications while the launcher is open" Foreground="#e8ecf4"/>
-              <TextBlock Text="The banner, plus a normal system notification. Still nothing running once you close the launcher."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="12"/>
-            </StackPanel>
-          </RadioButton>
-
-          <RadioButton GroupName="reach" IsChecked="{Binding BackgroundReach}" Foreground="#aeb7c6">
-            <StackPanel Spacing="2">
-              <TextBlock Text="Keep checking in the background" Foreground="#e8ecf4"/>
-              <TextBlock Text="Closing the window leaves the launcher in the tray so it can tell you about a new version without being open. Quit it from the tray menu."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="12"/>
-            </StackPanel>
-          </RadioButton>
-
-          <CheckBox IsChecked="{Binding StartWithSystem}" IsEnabled="{Binding StartWithSystemEnabled}"
-                    Content="Start the launcher when I log in" Foreground="#aeb7c6"
-                    Margin="24,0,0,0"/>
+        <!-- Branded Welcome Header -->
+        <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+          <Border CornerRadius="9" ClipToBounds="True" Width="36" Height="36"
+                  VerticalAlignment="Center">
+            <Image Source="/Assets/app-icon.png" Width="36" Height="36"/>
+          </Border>
+          <StackPanel Spacing="2" VerticalAlignment="Center">
+            <TextBlock Text="Welcome to Vortex Arena" FontSize="19" FontWeight="Bold"
+                       Foreground="#eef2f8"/>
+            <TextBlock Text="Choose how you'd like to hear about updates." FontSize="12"
+                       Foreground="#8594ad"/>
+          </StackPanel>
         </StackPanel>
 
-        <Border Background="#1d2433" CornerRadius="8" Padding="12">
-          <StackPanel Spacing="4">
-            <TextBlock Text="What happens by default" Foreground="#e8ecf4" FontSize="12"
+        <!-- Bordered Option Cards -->
+        <StackPanel Spacing="8">
+          <Border Background="#1a2232" BorderBrush="#243044" BorderThickness="1"
+                  CornerRadius="8" Padding="12,10">
+            <RadioButton GroupName="reach" IsChecked="{Binding InAppReach}"
+                         HorizontalAlignment="Stretch">
+              <StackPanel Spacing="2">
+                <TextBlock Text="Only inside the launcher" FontSize="13" FontWeight="SemiBold"
+                           Foreground="#eef2f8"/>
+                <TextBlock Text="A banner when you open it. Nothing runs in the background and nothing else on your desktop changes."
+                           TextWrapping="Wrap" Foreground="#8594ad" FontSize="12"/>
+              </StackPanel>
+            </RadioButton>
+          </Border>
+
+          <Border Background="#1a2232" BorderBrush="#243044" BorderThickness="1"
+                  CornerRadius="8" Padding="12,10">
+            <RadioButton GroupName="reach" IsChecked="{Binding SystemReach}"
+                         HorizontalAlignment="Stretch">
+              <StackPanel Spacing="2">
+                <TextBlock Text="Desktop notifications while the launcher is open" FontSize="13"
+                           FontWeight="SemiBold" Foreground="#eef2f8"/>
+                <TextBlock Text="The banner, plus a normal system notification. Still nothing running once you close the launcher."
+                           TextWrapping="Wrap" Foreground="#8594ad" FontSize="12"/>
+              </StackPanel>
+            </RadioButton>
+          </Border>
+
+          <Border Background="#1a2232" BorderBrush="#243044" BorderThickness="1"
+                  CornerRadius="8" Padding="12,10">
+            <StackPanel Spacing="8">
+              <RadioButton GroupName="reach" IsChecked="{Binding BackgroundReach}"
+                           HorizontalAlignment="Stretch">
+                <StackPanel Spacing="2">
+                  <TextBlock Text="Keep checking in the background" FontSize="13"
+                             FontWeight="SemiBold" Foreground="#eef2f8"/>
+                  <TextBlock Text="Closing the window leaves the launcher in the tray so it can tell you about new builds. Quit anytime from the tray menu."
+                             TextWrapping="Wrap" Foreground="#8594ad" FontSize="12"/>
+                </StackPanel>
+              </RadioButton>
+
+              <!-- Only visible when BackgroundReach is selected: eliminates confusing disabled-checked state -->
+              <CheckBox IsVisible="{Binding BackgroundReach}"
+                        IsChecked="{Binding StartWithSystem}"
+                        Content="Start the launcher when I log in"
+                        Foreground="#c5cedd" FontSize="12" Margin="28,2,0,0"/>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Defaults Summary -->
+        <Border Background="#0f1520" BorderBrush="#1d2738" BorderThickness="1"
+                CornerRadius="8" Padding="12,10">
+          <StackPanel Spacing="3">
+            <TextBlock Text="What happens by default" Foreground="#c5cedd" FontSize="12"
                        FontWeight="SemiBold"/>
-            <TextBlock TextWrapping="Wrap" Foreground="#8892a6" FontSize="12"
-                       Text="New game versions download in the background so Play stays instant, and the launcher asks before switching you over. The launcher keeps itself up to date. Both are in Settings if you want something else."/>
+            <TextBlock TextWrapping="Wrap" Foreground="#8594ad" FontSize="11" LineHeight="16"
+                       Text="New game versions download in the background so Play stays instant, and the launcher asks before switching you over. You can adjust any of this anytime in Settings."/>
           </StackPanel>
         </Border>
 
-        <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Foreground="#ffd43b" FontSize="12"
+        <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Foreground="#f6dfb0" FontSize="12"
                    IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
 
-        <Button Content="Continue" Command="{Binding ConfirmCommand}" Padding="22,8"
-                HorizontalAlignment="Right" Background="#2a72b5" Foreground="White"/>
+        <Button Classes="primary" Content="Continue" Command="{Binding ConfirmCommand}"
+                Padding="26,9" HorizontalAlignment="Right"/>
 
       </StackPanel>
     </ScrollViewer>

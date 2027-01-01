@@ -1,6 +1,7 @@
 using Avalonia;
 using Velopack;
 using Launcher.Core;
+using Launcher.Core.Signing;
 
 namespace Launcher.Desktop;
 
@@ -29,20 +30,23 @@ internal static class Program
 }
 
 /// <summary>Headless sanity pass (`--smoke`): resolve paths + installed state, hit the release
-/// feed, report what an install would do — no UI, no downloads, exit 0 even offline.</summary>
+/// feed for the configured channel, report signature verification and what an install would do —
+/// no UI, no downloads, exit 0 when offline or up to date, non-zero on signature failure.</summary>
 internal static class SmokeMode
 {
     public static async Task<int> RunAsync()
     {
         Console.WriteLine($"Vortex Arena Launcher smoke — {LauncherConfig.UserAgent}");
 
-        var paths = new LauncherPaths();
+        var settings = new LauncherSettingsStore().Load();
+        var paths = new LauncherPaths(settings.InstallRoot);
         var platformKey = PlatformKey.Current;
         Console.WriteLine($"platform key : {platformKey}");
+        Console.WriteLine($"channel      : {settings.Channel}");
         Console.WriteLine($"data root    : {paths.Root}");
+        Console.WriteLine($"self-update  : {InstallLocation.Current ?? "can update from here"}");
 
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-        http.DefaultRequestHeaders.UserAgent.ParseAdd(LauncherConfig.UserAgent);
+        using var http = LauncherHttp.Create(TimeSpan.FromSeconds(15));
         var installs = new InstallService(paths, new DownloadService(http));
 
         var installed = installs.LoadCurrent();
@@ -50,9 +54,20 @@ internal static class SmokeMode
             ? "installed    : (nothing)"
             : $"installed    : {installed.Version} ({installed.Layout}) → {installs.GameDirOf(installed)}");
 
-        var feed = new CompositeFeed(new ManifestFeed(http), new GitHubApiFeed(http));
+        var feed = ChannelFeeds.FeedFor(http, settings.Channel);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var (manifest, detail) = await feed.FetchLatestAsync(cts.Token);
+        ReleaseManifest? manifest;
+        string detail;
+        try
+        {
+            (manifest, detail) = await feed.FetchLatestAsync(cts.Token);
+        }
+        catch (ManifestSignatureException ex)
+        {
+            Console.Error.WriteLine($"signature    : REJECTED — {ex.Message}");
+            return 1;
+        }
+
         if (manifest is null)
         {
             Console.WriteLine($"feed         : unreachable/empty ({detail}) — Play would still work offline");
@@ -61,6 +76,7 @@ internal static class SmokeMode
 
         Console.WriteLine($"feed         : {manifest.Tag} ({manifest.Version})"
             + (manifest.Prerelease ? " [prerelease]" : "") + $" {detail}");
+        Console.WriteLine($"signature    : {manifest.SignatureStatus ?? "(unknown)"}");
         Console.WriteLine($"assets pack  : {manifest.Assets?.Name ?? "(none in this release)"}");
         var plat = manifest.PlatformFor(platformKey);
         Console.WriteLine(plat is null

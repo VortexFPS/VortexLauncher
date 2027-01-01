@@ -2,7 +2,264 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="Launcher.Desktop.App"
              RequestedThemeVariant="Dark">
+
+  <Application.Resources>
+    <!-- Vortex Arena brand tokens (WCAG AA compliant on dark-navy surfaces) -->
+    <SolidColorBrush x:Key="CanvasBrush" Color="#0b0f17"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#131924"/>
+    <SolidColorBrush x:Key="CardElevatedBrush" Color="#1a2232"/>
+    <SolidColorBrush x:Key="BorderBrush" Color="#243044"/>
+    <SolidColorBrush x:Key="BorderSubtleBrush" Color="#1d2738"/>
+
+    <SolidColorBrush x:Key="AccentBrush" Color="#1d9bf1"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#38aef8"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#1480cc"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#2ea043"/>
+    <SolidColorBrush x:Key="SuccessHoverBrush" Color="#3fb950"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="#e55353"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="#d29922"/>
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#eef2f8"/>
+    <SolidColorBrush x:Key="TextBodyBrush" Color="#c5cedd"/>
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#8594ad"/>
+
+    <!-- Align FluentTheme accent tokens with Vortex Electric Blue -->
+    <Color x:Key="SystemAccentColor">#1d9bf1</Color>
+    <Color x:Key="SystemAccentColorLight1">#38aef8</Color>
+    <Color x:Key="SystemAccentColorLight2">#58b4ff</Color>
+    <Color x:Key="SystemAccentColorDark1">#1480cc</Color>
+  </Application.Resources>
+
   <Application.Styles>
     <FluentTheme />
+
+    <!-- ── Base form controls harmonized to dark navy ────────────────────────────────────────── -->
+    <Style Selector="TextBox">
+      <Setter Property="Background" Value="#0d131e"/>
+      <Setter Property="BorderBrush" Value="#243044"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Foreground" Value="#eef2f8"/>
+      <Setter Property="CaretBrush" Value="#38aef8"/>
+    </Style>
+    <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="#101826"/>
+      <Setter Property="BorderBrush" Value="#324360"/>
+    </Style>
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="#0d131e"/>
+      <Setter Property="BorderBrush" Value="#1d9bf1"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+
+    <Style Selector="ComboBox">
+      <Setter Property="Background" Value="#0d131e"/>
+      <Setter Property="BorderBrush" Value="#243044"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Foreground" Value="#eef2f8"/>
+    </Style>
+    <Style Selector="ComboBox:pointerover /template/ Border#Background">
+      <Setter Property="Background" Value="#101826"/>
+      <Setter Property="BorderBrush" Value="#324360"/>
+    </Style>
+
+    <Style Selector="ProgressBar">
+      <Setter Property="Background" Value="#1c2638"/>
+      <Setter Property="Foreground" Value="#1d9bf1"/>
+    </Style>
+
+    <!-- ── Button.primary (Electric Vortex Blue CTA) ─────────────────────────────────────────── -->
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="#1d9bf1"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="BorderBrush" Value="#2ea6f6"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#38aef8"/>
+      <Setter Property="BorderBrush" Value="#54bbfb"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1480cc"/>
+      <Setter Property="BorderBrush" Value="#1d9bf1"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+    </Style>
+    <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#162d44"/>
+      <Setter Property="BorderBrush" Value="#1d3854"/>
+      <Setter Property="Foreground" Value="#6d86a3"/>
+    </Style>
+
+    <!-- ── Button.success (PLAY / Use this build CTA) ────────────────────────────────────────── -->
+    <Style Selector="Button.success">
+      <Setter Property="Background" Value="#2ea043"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+      <Setter Property="BorderBrush" Value="#39b54f"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.success:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3fb950"/>
+      <Setter Property="BorderBrush" Value="#53c963"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+    </Style>
+    <Style Selector="Button.success:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#238636"/>
+      <Setter Property="BorderBrush" Value="#2ea043"/>
+      <Setter Property="Foreground" Value="#ffffff"/>
+    </Style>
+    <Style Selector="Button.success:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#182e21"/>
+      <Setter Property="BorderBrush" Value="#203d2c"/>
+      <Setter Property="Foreground" Value="#6b8b75"/>
+    </Style>
+
+    <!-- ── Button.secondary (Dark slate action button) ───────────────────────────────────────── -->
+    <Style Selector="Button.secondary">
+      <Setter Property="Background" Value="#1a2333"/>
+      <Setter Property="Foreground" Value="#dce4f0"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="BorderBrush" Value="#2c3a52"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#232f44"/>
+      <Setter Property="BorderBrush" Value="#3b4e6e"/>
+      <Setter Property="Foreground" Value="#eef2f8"/>
+    </Style>
+    <Style Selector="Button.secondary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#151d2b"/>
+      <Setter Property="BorderBrush" Value="#2c3a52"/>
+      <Setter Property="Foreground" Value="#dce4f0"/>
+    </Style>
+    <Style Selector="Button.secondary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#131a26"/>
+      <Setter Property="BorderBrush" Value="#1d2738"/>
+      <Setter Property="Foreground" Value="#5a6880"/>
+    </Style>
+
+    <!-- ── Button.ghost (Subtle transparent button) ──────────────────────────────────────────── -->
+    <Style Selector="Button.ghost">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#8594ad"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.ghost:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1a2232"/>
+      <Setter Property="BorderBrush" Value="#243044"/>
+      <Setter Property="Foreground" Value="#eef2f8"/>
+    </Style>
+    <Style Selector="Button.ghost:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#131924"/>
+      <Setter Property="Foreground" Value="#c5cedd"/>
+    </Style>
+    <Style Selector="Button.ghost:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#4b576d"/>
+    </Style>
+
+    <!-- ── Button.danger (Cancel / Retry / Delete checkout) ──────────────────────────────────── -->
+    <Style Selector="Button.danger">
+      <Setter Property="Background" Value="#2e171c"/>
+      <Setter Property="Foreground" Value="#ff9b9b"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="BorderBrush" Value="#7f2f37"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#3e1e26"/>
+      <Setter Property="BorderBrush" Value="#a83c47"/>
+      <Setter Property="Foreground" Value="#ffb8b8"/>
+    </Style>
+    <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#241116"/>
+      <Setter Property="BorderBrush" Value="#7f2f37"/>
+      <Setter Property="Foreground" Value="#ff9b9b"/>
+    </Style>
+    <Style Selector="Button.danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1c1417"/>
+      <Setter Property="BorderBrush" Value="#382227"/>
+      <Setter Property="Foreground" Value="#764e53"/>
+    </Style>
+
+    <!-- ── RadioButton.nav-tab (Settings left rail pill tabs — zero radio circles) ───────────── -->
+    <Style Selector="RadioButton.nav-tab">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#8594ad"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
+      <Setter Property="Padding" Value="8,8,12,8"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="PART_Root"
+                  Background="{TemplateBinding Background}"
+                  CornerRadius="{TemplateBinding CornerRadius}"
+                  Padding="{TemplateBinding Padding}">
+            <Grid ColumnDefinitions="3,*">
+              <Border Name="PART_Indicator"
+                      Grid.Column="0"
+                      Width="3"
+                      CornerRadius="2"
+                      Background="Transparent"
+                      Margin="0,1,0,1"/>
+              <ContentPresenter Grid.Column="1"
+                                Margin="9,0,0,0"
+                                Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+            </Grid>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:pointerover /template/ Border#PART_Root">
+      <Setter Property="Background" Value="#1a2232"/>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:pointerover">
+      <Setter Property="Foreground" Value="#dce4f0"/>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:checked /template/ Border#PART_Root">
+      <Setter Property="Background" Value="#1b293f"/>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:checked /template/ Border#PART_Indicator">
+      <Setter Property="Background" Value="#1d9bf1"/>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:checked">
+      <Setter Property="Foreground" Value="#eef2f8"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="RadioButton.nav-tab:disabled">
+      <Setter Property="Opacity" Value="0.45"/>
+    </Style>
   </Application.Styles>
 </Application>

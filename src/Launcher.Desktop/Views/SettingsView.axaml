@@ -4,183 +4,182 @@
              x:Class="Launcher.Desktop.Views.SettingsView"
              x:DataType="vm:SettingsViewModel">
 
-  <!-- Three rows: search, content, footer. The footer is outside the ScrollViewer so Cancel and
-       Save are on screen whatever the content is doing — previously they were the last thing in a
-       single long column, which put the button that commits a multi-gigabyte install move below the
-       fold on a short window.
-
-       Sections live in one flat StackPanel and show or hide themselves rather than sitting in a
-       TabControl, because search cuts across tabs: a query has to be able to put the check interval
-       and the install folder on screen together, and no tab contains both. -->
-  <Border Background="#161b26" BorderBrush="#263043" BorderThickness="1" CornerRadius="10"
-          Padding="16" Margin="24" MaxWidth="700" HorizontalAlignment="Center">
+  <!-- Stretch up to MaxWidth=740 and cap height at 520 centered so the sheet stays well-proportioned
+       with zero width jumping or awkward vertical void. -->
+  <Border Background="#131924" BorderBrush="#243044" BorderThickness="1" CornerRadius="12"
+          Padding="18,16" Margin="24" MaxWidth="740" MaxHeight="520"
+          HorizontalAlignment="Stretch" VerticalAlignment="Center">
     <Grid RowDefinitions="Auto,*,Auto">
 
-      <!-- ── search ─────────────────────────────────────────────────────────────────────────── -->
-      <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,12">
-        <TextBlock Grid.Column="0" Text="SETTINGS" FontSize="11" Foreground="#5a6478"
-                   FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <!-- ── Search Header ──────────────────────────────────────────────────────────────────── -->
+      <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,14">
+        <TextBlock Grid.Column="0" Text="Settings" FontSize="17" Foreground="#eef2f8"
+                   FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,18,0"/>
         <TextBox Grid.Column="1" Text="{Binding SearchText}" FontSize="12"
                  Watermark="Search settings — try &quot;folder&quot; or &quot;how often&quot;"/>
-        <Button Grid.Column="2" Content="✕" Command="{Binding ClearSearchCommand}"
+        <Button Grid.Column="2" Classes="ghost" Content="✕" Command="{Binding ClearSearchCommand}"
                 IsVisible="{Binding Searching}" Padding="10,4" Margin="6,0,0,0"
-                Background="Transparent" Foreground="#8892a6"
                 ToolTip.Tip="Clear the search"/>
       </Grid>
 
-      <!-- ── tabs + content ─────────────────────────────────────────────────────────────────── -->
-      <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+      <!-- ── Navigation Pill Rail + Right Content Pane ──────────────────────────────────────── -->
+      <Grid Grid.Row="1" ColumnDefinitions="152,18,*">
 
-        <!-- The rail. Disabled rather than hidden while searching: hiding it would reflow the sheet
-             on every keystroke, and greying it says "these are not what is filtering right now"
-             without the content jumping sideways. -->
-        <StackPanel Grid.Column="0" Spacing="2" Width="132" Margin="0,0,16,0"
-                    IsEnabled="{Binding !Searching}">
-          <RadioButton GroupName="settingsTab" IsChecked="{Binding ChannelTab}"
-                       Content="Channel" Foreground="#aeb7c6" FontSize="13"/>
-          <RadioButton GroupName="settingsTab" IsChecked="{Binding GameTab}"
-                       Content="Game updates" Foreground="#aeb7c6" FontSize="13"/>
-          <RadioButton GroupName="settingsTab" IsChecked="{Binding LauncherTab}"
-                       Content="Launcher" Foreground="#aeb7c6" FontSize="13"/>
-          <RadioButton GroupName="settingsTab" IsChecked="{Binding NotificationsTab}"
-                       Content="Notifications" Foreground="#aeb7c6" FontSize="13"/>
-          <RadioButton GroupName="settingsTab" IsChecked="{Binding FoldersTab}"
-                       Content="Folders" Foreground="#aeb7c6" FontSize="13"/>
+        <!-- Sleek pill navigation tabs (zero radio circles via RadioButton.nav-tab) -->
+        <StackPanel Grid.Column="0" Spacing="4" IsEnabled="{Binding !Searching}">
+          <RadioButton Classes="nav-tab" GroupName="settingsTab" IsChecked="{Binding ChannelTab}"
+                       Content="Channel"/>
+          <RadioButton Classes="nav-tab" GroupName="settingsTab" IsChecked="{Binding GameTab}"
+                       Content="Game updates"/>
+          <RadioButton Classes="nav-tab" GroupName="settingsTab" IsChecked="{Binding LauncherTab}"
+                       Content="Launcher"/>
+          <RadioButton Classes="nav-tab" GroupName="settingsTab" IsChecked="{Binding NotificationsTab}"
+                       Content="Notifications"/>
+          <RadioButton Classes="nav-tab" GroupName="settingsTab" IsChecked="{Binding FoldersTab}"
+                       Content="Folders"/>
         </StackPanel>
 
-        <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel Spacing="12">
+        <Border Grid.Column="1" Width="1" Background="#1d2738" HorizontalAlignment="Center"/>
 
-            <TextBlock IsVisible="{Binding NoResults}" TextWrapping="Wrap" Foreground="#8892a6"
+        <ScrollViewer Grid.Column="2" HorizontalScrollBarVisibility="Disabled">
+          <!-- Right padding keeps the vertical scrollbar from overlapping text or buttons -->
+          <StackPanel Spacing="14" Margin="0,0,14,0">
+
+            <TextBlock IsVisible="{Binding NoResults}" TextWrapping="Wrap" Foreground="#8594ad"
                        FontSize="12" Text="No setting matches that. Clear the search to browse by category."/>
 
-            <!-- ── channel ──────────────────────────────────────────────────────────────────── -->
-            <StackPanel Spacing="4" IsVisible="{Binding ShowChannel}">
-              <TextBlock Text="Update channel" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+            <!-- ── Channel ──────────────────────────────────────────────────────────────────── -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowChannel}">
+              <TextBlock Text="Update channel" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
               <RadioButton GroupName="channel" IsChecked="{Binding StableChannel}"
-                           Content="Stable — finished releases only" Foreground="#aeb7c6" FontSize="13"/>
+                           Content="Stable — finished releases only" Foreground="#c5cedd" FontSize="13"/>
               <RadioButton GroupName="channel" IsChecked="{Binding BetaChannel}"
-                           Content="Beta — includes pre-releases" Foreground="#aeb7c6" FontSize="13"/>
+                           Content="Beta — includes pre-releases" Foreground="#c5cedd" FontSize="13"/>
               <TextBlock Text="Beta installs pre-release builds as soon as they are published. They are newer, less tested, and can be broken; stable never installs one. You can switch back at any time."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="11" Margin="24,2,0,0"/>
+                         TextWrapping="Wrap" Foreground="#8594ad" FontSize="11" Margin="26,2,0,0"
+                         LineHeight="17"/>
             </StackPanel>
 
-            <!-- ── game updates ─────────────────────────────────────────────────────────────── -->
-            <StackPanel Spacing="4" IsVisible="{Binding ShowGameUpdates}">
-              <TextBlock Text="Game updates" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+            <!-- ── Game Updates ─────────────────────────────────────────────────────────────── -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowGameUpdates}">
+              <TextBlock Text="Game updates" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
               <RadioButton GroupName="gameUpdates" IsChecked="{Binding GameDownloadThenAsk}"
                            Content="Download in the background, ask before switching (recommended)"
-                           Foreground="#aeb7c6" FontSize="13"/>
+                           Foreground="#c5cedd" FontSize="13"/>
               <RadioButton GroupName="gameUpdates" IsChecked="{Binding GameFullyAutomatic}"
-                           Content="Download and install automatically" Foreground="#aeb7c6" FontSize="13"/>
+                           Content="Download and install automatically" Foreground="#c5cedd" FontSize="13"/>
               <RadioButton GroupName="gameUpdates" IsChecked="{Binding GameNotifyOnly}"
                            Content="Just tell me — download nothing until I press Update"
-                           Foreground="#aeb7c6" FontSize="13"/>
-              <TextBlock Text="Downloading ahead of time is what keeps Play instant; asking before the switch is what keeps a new build from landing in the middle of a session. Neither ever replaces the build a running game is using."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="11" Margin="24,2,0,0"/>
+                           Foreground="#c5cedd" FontSize="13"/>
+              <TextBlock Text="Downloading ahead of time keeps Play instant; asking before switching keeps a new build from landing in the middle of a session. Neither ever replaces a running game."
+                         TextWrapping="Wrap" Foreground="#8594ad" FontSize="11" Margin="26,2,0,0"
+                         LineHeight="17"/>
             </StackPanel>
 
-            <!-- ── launcher updates ─────────────────────────────────────────────────────────── -->
-            <StackPanel Spacing="4" IsVisible="{Binding ShowLauncherUpdates}">
-              <TextBlock Text="Launcher updates" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+            <!-- ── Launcher Updates ─────────────────────────────────────────────────────────── -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowLauncherUpdates}">
+              <TextBlock Text="Launcher updates" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
               <RadioButton GroupName="launcherUpdates" IsChecked="{Binding LauncherAutomatic}"
                            Content="Keep the launcher up to date automatically (recommended)"
-                           Foreground="#aeb7c6" FontSize="13"/>
+                           Foreground="#c5cedd" FontSize="13"/>
               <RadioButton GroupName="launcherUpdates" IsChecked="{Binding LauncherNotifyOnly}"
-                           Content="Tell me, and let me apply it" Foreground="#aeb7c6" FontSize="13"/>
+                           Content="Tell me, and let me apply it" Foreground="#c5cedd" FontSize="13"/>
               <RadioButton GroupName="launcherUpdates" IsChecked="{Binding LauncherUpdatesOff}"
-                           Content="Don't update the launcher" Foreground="#aeb7c6" FontSize="13"/>
-              <TextBlock IsVisible="{Binding LauncherUpdatesOff}"
-                         Text="The launcher reads the game's release list through a file format that both sides have to agree on. A launcher left far enough behind can stop being able to read it — at which point it can't install or update the game either. It will still tell you when a newer launcher exists."
-                         TextWrapping="Wrap" Foreground="#ffd43b" FontSize="11" Margin="24,2,0,0"/>
+                           Content="Don't update the launcher" Foreground="#c5cedd" FontSize="13"/>
+              <Border IsVisible="{Binding LauncherUpdatesOff}" Background="#2b2212"
+                      BorderBrush="#6e531b" BorderThickness="1" CornerRadius="6"
+                      Padding="10,8" Margin="26,2,0,0">
+                <TextBlock Text="The launcher reads the game's release list through a format both sides agree on. A launcher left far enough behind can stop being able to read it. It will still notify you when a newer launcher exists."
+                           TextWrapping="Wrap" Foreground="#f6dfb0" FontSize="11" LineHeight="16"/>
+              </Border>
               <TextBlock IsVisible="{Binding !LauncherUpdatesOff}"
-                         Text="Finishing a launcher update needs a restart. It never restarts while a download or the game is running."
-                         TextWrapping="Wrap" Foreground="#8892a6" FontSize="11" Margin="24,2,0,0"/>
+                         Text="Finishing a launcher update needs a restart. It never restarts while a download, source build, or the game is running."
+                         TextWrapping="Wrap" Foreground="#8594ad" FontSize="11" Margin="26,2,0,0"
+                         LineHeight="17"/>
             </StackPanel>
 
-            <!-- ── notifications ────────────────────────────────────────────────────────────── -->
-            <StackPanel Spacing="4" IsVisible="{Binding ShowNotifications}">
-              <TextBlock Text="Update notifications" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+            <!-- ── Notifications ────────────────────────────────────────────────────────────── -->
+            <StackPanel Spacing="6" IsVisible="{Binding ShowNotifications}">
+              <TextBlock Text="Update notifications" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
 
-              <StackPanel Spacing="4" IsVisible="{Binding ShowReachRow}">
+              <StackPanel Spacing="5" IsVisible="{Binding ShowReachRow}">
                 <RadioButton GroupName="reach" IsChecked="{Binding InAppReach}"
-                             Content="Only inside the launcher" Foreground="#aeb7c6" FontSize="13"/>
+                             Content="Only inside the launcher" Foreground="#c5cedd" FontSize="13"/>
                 <RadioButton GroupName="reach" IsChecked="{Binding SystemReach}"
                              Content="Desktop notifications while the launcher is open"
-                             Foreground="#aeb7c6" FontSize="13"/>
+                             Foreground="#c5cedd" FontSize="13"/>
                 <RadioButton GroupName="reach" IsChecked="{Binding BackgroundReach}"
                              Content="Keep checking in the background (stays in the tray when closed)"
-                             Foreground="#aeb7c6" FontSize="13"/>
+                             Foreground="#c5cedd" FontSize="13"/>
               </StackPanel>
 
               <CheckBox IsChecked="{Binding StartWithSystem}" IsEnabled="{Binding StartWithSystemEnabled}"
                         IsVisible="{Binding ShowAutostartRow}"
-                        Content="Start the launcher when I log in" Foreground="#aeb7c6" FontSize="13"
-                        Margin="24,0,0,0"/>
+                        Content="Start the launcher when I log in" Foreground="#c5cedd" FontSize="13"
+                        Margin="26,2,0,0"/>
 
-              <Grid ColumnDefinitions="Auto,8,72,8,*" Margin="24,4,0,0"
+              <Grid ColumnDefinitions="Auto,8,72,8,*" Margin="26,6,0,0"
                     IsVisible="{Binding ShowIntervalRow}">
-                <TextBlock Grid.Column="0" Text="Check every" Foreground="#aeb7c6" FontSize="11"
+                <TextBlock Grid.Column="0" Text="Check every" Foreground="#c5cedd" FontSize="12"
                            VerticalAlignment="Center"/>
-                <TextBox Grid.Column="2" Text="{Binding CheckIntervalText}" FontSize="11"/>
-                <TextBlock Grid.Column="4" Text="minutes (0 = only when the launcher starts; minimum 15)"
-                           Foreground="#8892a6" FontSize="11" VerticalAlignment="Center"
+                <TextBox Grid.Column="2" Text="{Binding CheckIntervalText}" FontSize="12"/>
+                <TextBlock Grid.Column="4" Text="minutes (0 = startup only; minimum 15)"
+                           Foreground="#8594ad" FontSize="11" VerticalAlignment="Center"
                            TextWrapping="Wrap"/>
               </Grid>
             </StackPanel>
 
-            <!-- ── folders ──────────────────────────────────────────────────────────────────── -->
-            <StackPanel Spacing="10" IsVisible="{Binding ShowFolders}">
+            <!-- ── Folders ──────────────────────────────────────────────────────────────────── -->
+            <StackPanel Spacing="12" IsVisible="{Binding ShowFolders}">
 
-              <StackPanel Spacing="4" IsVisible="{Binding ShowInstallRootRow}">
-                <TextBlock Text="Install location" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+              <StackPanel Spacing="5" IsVisible="{Binding ShowInstallRootRow}">
+                <TextBlock Text="Install location" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
                 <Grid ColumnDefinitions="*,6,Auto,6,Auto,6,Auto">
                   <TextBox Grid.Column="0" Text="{Binding InstallRootText}" FontSize="11"
-                           Watermark="{Binding DefaultRootText}"/>
-                  <Button Grid.Column="2" Content="Browse…" Command="{Binding BrowseCommand}" Padding="10,5"/>
-                  <Button Grid.Column="4" Content="Open" Padding="10,5"
-                          Command="{Binding OpenFolderCommand}"
+                           Watermark="{Binding DefaultRootText}"
+                           ToolTip.Tip="{Binding InstallRootText}"/>
+                  <Button Grid.Column="2" Classes="secondary" Content="Browse…"
+                          Command="{Binding BrowseCommand}" Padding="10,5" FontSize="12"/>
+                  <Button Grid.Column="4" Classes="secondary" Content="Open" Padding="10,5"
+                          FontSize="12" Command="{Binding OpenFolderCommand}"
                           CommandParameter="{Binding ResolvedInstallRoot}"
                           ToolTip.Tip="Show this folder in your file browser"/>
-                  <Button Grid.Column="6" Content="Default" Command="{Binding UseDefaultLocationCommand}"
-                          Padding="10,5"/>
+                  <Button Grid.Column="6" Classes="ghost" Content="Default"
+                          Command="{Binding UseDefaultLocationCommand}" Padding="10,5" FontSize="12"/>
                 </Grid>
                 <TextBlock Text="{Binding InstallRootHint}" TextWrapping="Wrap"
-                           Foreground="#8892a6" FontSize="11"/>
+                           Foreground="#8594ad" FontSize="11"/>
               </StackPanel>
 
-              <!-- Read-only, and the text below says why rather than leaving a disabled box
-                   unexplained. Godot resolves user:// itself, and its userdir flag takes a
-                   directory name rather than a path, so a picker here would be a setting the game
-                   could not honour. See GameUserData in Launcher.Core. -->
-              <StackPanel Spacing="4" IsVisible="{Binding ShowGameDataRow}">
-                <TextBlock Text="Game data" Foreground="#e8ecf4" FontSize="13" FontWeight="SemiBold"/>
+              <StackPanel Spacing="5" IsVisible="{Binding ShowGameDataRow}">
+                <TextBlock Text="Game data" Foreground="#eef2f8" FontSize="14" FontWeight="SemiBold"/>
                 <Grid ColumnDefinitions="*,6,Auto">
                   <TextBox Grid.Column="0" Text="{Binding GameDataPath}" FontSize="11"
-                           IsReadOnly="True" Foreground="#8892a6"/>
-                  <Button Grid.Column="2" Content="Open" Padding="10,5"
-                          Command="{Binding OpenFolderCommand}"
+                           IsReadOnly="True" Foreground="#8594ad"
+                           ToolTip.Tip="{Binding GameDataPath}"/>
+                  <Button Grid.Column="2" Classes="secondary" Content="Open" Padding="10,5"
+                          FontSize="12" Command="{Binding OpenFolderCommand}"
                           CommandParameter="{Binding GameDataPath}"
                           ToolTip.Tip="Show this folder in your file browser"/>
                 </Grid>
-                <TextBlock Text="Your settings, saves and screenshots. The game picks this folder itself and the launcher can't move it — but this is where to look, and Open will take you there."
-                           TextWrapping="Wrap" Foreground="#8892a6" FontSize="11"/>
+                <TextBlock Text="Your settings, saves and screenshots. The game picks this folder itself and the launcher can't move it — Open takes you straight there."
+                           TextWrapping="Wrap" Foreground="#8594ad" FontSize="11" LineHeight="16"/>
               </StackPanel>
             </StackPanel>
 
-            <!-- ── relocation confirmation ──────────────────────────────────────────────────── -->
-            <Border IsVisible="{Binding ConfirmVisible}" Background="#1d2433" BorderBrush="#3d4c66"
+            <!-- ── Relocation Confirmation ──────────────────────────────────────────────────── -->
+            <Border IsVisible="{Binding ConfirmVisible}" Background="#1a2232" BorderBrush="#d29922"
                     BorderThickness="1" CornerRadius="8" Padding="12">
               <StackPanel Spacing="8">
-                <TextBlock Text="Move the existing install?" Foreground="#ffd43b"
+                <TextBlock Text="Move the existing install?" Foreground="#f6dfb0"
                            FontSize="13" FontWeight="SemiBold"/>
                 <TextBlock Text="{Binding ConfirmText}" TextWrapping="Wrap"
-                           Foreground="#aeb7c6" FontSize="11"/>
+                           Foreground="#c5cedd" FontSize="11" LineHeight="16"/>
                 <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                  <Button Content="Keep it where it is" Command="{Binding KeepCurrentLocationCommand}"
-                          Padding="12,5"/>
-                  <Button Content="Move and save" Command="{Binding ConfirmMoveCommand}" Padding="12,5"
-                          Background="#2a72b5" Foreground="White"/>
+                  <Button Classes="secondary" Content="Keep it where it is"
+                          Command="{Binding KeepCurrentLocationCommand}" Padding="12,5" FontSize="12"/>
+                  <Button Classes="primary" Content="Move and save"
+                          Command="{Binding ConfirmMoveCommand}" Padding="12,5" FontSize="12"/>
                 </StackPanel>
               </StackPanel>
             </Border>
@@ -189,16 +188,15 @@
         </ScrollViewer>
       </Grid>
 
-      <!-- ── footer ─────────────────────────────────────────────────────────────────────────── -->
-      <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+      <!-- ── Footer ─────────────────────────────────────────────────────────────────────────── -->
+      <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,14,0,0">
         <TextBlock Grid.Column="0" Text="{Binding StatusText}" TextWrapping="Wrap"
-                   Foreground="#8892a6" FontSize="11" VerticalAlignment="Center"
+                   Foreground="#8594ad" FontSize="11" VerticalAlignment="Center"
                    Margin="0,0,12,0"
                    IsVisible="{Binding StatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-          <Button Content="Cancel" Command="{Binding CancelCommand}" Padding="14,6"/>
-          <Button Content="Save" Command="{Binding SaveCommand}" Padding="20,6"
-                  Background="#2a72b5" Foreground="White"/>
+          <Button Classes="ghost" Content="Cancel" Command="{Binding CancelCommand}" Padding="14,7"/>
+          <Button Classes="primary" Content="Save" Command="{Binding SaveCommand}" Padding="22,7"/>
         </StackPanel>
       </Grid>
 

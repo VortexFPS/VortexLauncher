@@ -65,7 +65,7 @@ public static class HostCommands
     {
         if (tool == "dotnet")
             return OperatingSystem.IsWindows()
-                ? "winget install Microsoft.DotNet.SDK.8"
+                ? "winget install Microsoft.DotNet.SDK.10"
                 : "https://dotnet.microsoft.com/download (distro packages for .NET vary; the official installer does not)";
 
         if (pm is not { } p)
@@ -159,7 +159,7 @@ public static class HostCommands
             output.Line("");
             output.Line("  1. point at the game repo");
             output.Line("       vortex source set arena --repo https://github.com/VortexFPS/VortexArena.git --ref main");
-            output.Line("       vortex source status arena        # clones it, and prints the checkout path");
+            output.Line("       vortex source status arena        # checks prerequisites; source build clones it");
             output.Line("");
             output.Line("  2. build it");
             output.Line("       vortex source build arena");
